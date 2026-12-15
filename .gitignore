@@ -1,4 +1,11 @@
 # Python
+.venv/
+.env
+.env.*
+!.env.example
+.pytest_cache/
+*.bak
+*.tmp
 __pycache__/
 *.py[cod]
 *$py.class

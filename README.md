@@ -4,6 +4,12 @@
 
 让 Codex、Claude、Cursor 等 Agent 通过自然语言调用真实 CAD 软件，并对执行结果进行验证与追踪。
 
+**Solidworks-MCP 分支** 基于 [SolidWorks Automation Skill](https://github.com/wzyn20051216/solidworks-automation-skill) 开发，保留上游 MIT 许可。下方版本、安装包和发布记录来自上游。使用本分支新增功能请从源码运行。
+
+[本地视觉 MCP 与免注册截图](docs/solidworks-vision.md) · [参数化建模和审查规范](references/parametric-modeling.md)
+
+视觉 MCP 可直接查看当前窗口、识别阻塞对话框、审查原生特征并对比修改前后。可选控制模式支持从截图定位实体面、组件聚焦、多角度和临时剖视。
+
 > Tool success is not treated as task success.
 
 工具调用成功，不代表任务真的完成；需要 Review 的任务会经过结果验证后再交付。

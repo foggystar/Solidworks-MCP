@@ -2,6 +2,8 @@
 
 本目录提供一个本地 MCP Server，同时暴露无 CAD 开放格式工具和 SolidWorks COM 白名单工具。MCP 与 CAD Studio、Skill、CLI 共用能力清单和数据协议。
 
+查看、定位和审查已打开的文档时，可独立运行 [vision.py](../docs/solidworks-vision.md)。视觉工具和参数化审查提示词只通过本地 stdio 提供。默认只读，添加 `--controls` 可临时调整视图和选择集。下述 HTTP 服务不提供这些工具。
+
 SolidWorks 是 Windows 桌面 COM 应用，不适合远程多客户端并发；因此本 server 默认使用 `stdio`，并在内部用全局锁串行执行所有 SolidWorks 操作。
 
 除 `stdio` 外，还可用 `--transport streamable-http` 把同一套工具以 HTTP 方式暴露，供**不在同一台机器上**的 MCP 客户端连接（例如 Linux 上的 agent 远程驱动 Windows 上的 SolidWorks）。此时全局串行锁依然生效，请仍然只接一个客户端。

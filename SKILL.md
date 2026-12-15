@@ -8,6 +8,16 @@ metadata: { "openclaw": { "homepage": "https://github.com/wzyn20051216/solidwork
 
 ## 快速开始
 
+### 原生参数化建模和验收
+
+创建、修改或审查原生模型时，先读[参数化建模与验收](references/parametric-modeling.md)。视觉 MCP 同时提供同源提示词 `solidworks_parametric_review`。使用 `sw_parametric_audit` 读取当前状态，修改前后用 `sw_baseline` 和 `sw_compare` 留证。独立组件、工程图和装配运动需分别核验。只读检查保留所有未执行项，不得宣称通过交付验收。
+
+### 查看当前 SolidWorks 画面
+
+用户要求查看当前界面或核验显示结果时，优先调用独立视觉服务的 `sw_windows`，按窗口标题确定进程，再用 `sw_see(process_id=...)` 读取 PNG。工具栏、特征树用 `scope="window"`。细节用 `region=[左,上,右,下]`（完整源图的 0–1 比例）。窗口布局变化后先重看全图，勿复用固定像素坐标。后续截图将首次结果的 `title` 传给 `expected_title`。目标不明确时先澄清。工具未注册时见[免注册命令](docs/solidworks-vision.md)，运行后用图片查看工具读取新生成的 PNG。
+
+截图失败不得用旧图或全桌面截图替代。用 `sw_dialogs` 排查阻塞。仅在需要临时调整视图且已启用 `--controls` 时用 `sw_views`、`sw_pick`。尺寸、配合和干涉仍需通过原生接口核验。
+
 ### 环境要求
 
 - Windows 系统；原生 SolidWorks 操作以 SolidWorks 2026 为支持与验收目标，开放格式无头写入不要求安装 CAD 软件

@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT))
 
 from apps.desktop.cad_workbench.queue_worker import _solidworks_preview_environment
 from scripts.sw_connect import get_com_member, mm, new_document
-from scripts.sw_live_preview import preview_checkpoint
+from scripts.sw_live_preview import _hwnd, preview_checkpoint
 from scripts.sw_part import extrude_boss, extrude_cut, sketch, sketch_circle, sketch_rectangle
 from scripts.sw_session import SolidWorksSession
 from scripts.sw_sketch_quality import fully_define_sketch
@@ -53,7 +53,7 @@ def main():
                 solid_hash = sha256(frame.read_bytes()).hexdigest()
                 assert sketch_hash != solid_hash
 
-                hwnd = int(get_com_member(get_com_member(model, "ActiveView"), "GetViewHWndx64"))
+                hwnd = _hwnd(get_com_member(model, "ActiveView"), "GetViewHWnd")
                 left, top, right, bottom = win32gui.GetWindowRect(hwnd)
                 center = ((left + right) // 2, (top + bottom) // 2)
                 overlay = tk.Tk()
@@ -73,7 +73,7 @@ def main():
                     overlay.destroy()
 
                 if session.connection_info["started_by_cad_studio"]:
-                    frame_hwnd = int(get_com_member(get_com_member(session.sw, "Frame"), "GetHWndx64"))
+                    frame_hwnd = _hwnd(get_com_member(session.sw, "Frame"), "GetHWnd")
                     try:
                         win32gui.ShowWindow(frame_hwnd, win32con.SW_MINIMIZE)
                         assert win32gui.IsIconic(frame_hwnd)
