@@ -1,0 +1,3 @@
+interface:
+  display_name: "SolidWorks 工业级参数化建模规范"
+  short_description: "按实际制造过程规划 SolidWorks 原生特征，追踪驱动关系并核验改型与配合"
