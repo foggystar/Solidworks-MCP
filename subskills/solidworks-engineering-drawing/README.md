@@ -1,13 +1,9 @@
 # SolidWorks Engineering Drawing
 
 工程图生成与制造交付审视子技能。它可以被根 `solidworks-automation`、VibeCAD、孔槽/CNC
-子技能或工程编排器按需连接，不要求其他建模子技能反向依赖它。
+子技能或 MCP按需连接，不要求其他建模子技能反向依赖它。
 
 ## 真机案例
-
-<p align="center">
-  <img src="../../assets/showcase/solidworks-engineering-drawing-demo.gif" alt="solidworks-engineering-drawing 复杂测试件真机案例" width="900">
-</p>
 
 案例在 SolidWorks 2026 SP01.1 中读取 NIST 公共领域 Additive Manufacturing Test Artifact Ver3B，先核对模型包围盒，再生成 GB/T 第一角 A1 工程图。实际交付包含：
 

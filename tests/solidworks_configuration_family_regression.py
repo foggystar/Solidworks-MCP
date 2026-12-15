@@ -76,7 +76,7 @@ def run(output_dir: Path, *, version: int | None, visible: bool) -> dict:
             result = create_configuration(
                 model,
                 name,
-                comment=f"CAD Studio 真机回归：{name}",
+                comment=f"SolidWorks MCP 真机回归：{name}",
                 activate=True,
             )
             if not result.get("success"):

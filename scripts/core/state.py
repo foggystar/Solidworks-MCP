@@ -1,11 +1,11 @@
 """@brief Execution Core 轻量执行状态模型。
 
-本模块只定义「可 JSON 序列化、带 schema version、与 CAD Studio Queue Job 解耦」
-的运行时状态数据结构，供 Worker / MCP / CLI 复用。它**不**实现完整状态机框架，
+本模块只定义「可 JSON 序列化、带 schema version」
+的运行时状态数据结构，供 MCP / CLI 复用。它**不**实现完整状态机框架，
 只提供最小转换白名单，用于拦截 ``FAILED -> COMPLETED``、``BLOCKED -> COMPLETED``
 这类明显非法转换。
 
-状态值统一使用小写（与仓库现有 queue 状态 ``queued/running/passed`` 保持一致）；
+状态值统一使用小写；
 ``VerificationStatus`` 按 V2 约定使用大写 ``PASS/WARN/FAIL/BLOCKED``。
 
 安全约束：
@@ -303,7 +303,7 @@ class ExecutionResult(_JsonModel):
 
 @dataclass
 class StepRecord(_JsonModel):
-    """@brief 单个执行 Step 的记录，可被 Worker / MCP / CLI 复用。"""
+    """@brief 单个执行 Step 的记录，可被 MCP / CLI 复用。"""
 
     step_id: str
     tool_name: str = ""
@@ -361,7 +361,7 @@ class StepRecord(_JsonModel):
 
 @dataclass
 class RunContext(_JsonModel):
-    """@brief 一次 Run 的统一上下文，与 CAD Studio Queue Job 解耦。"""
+    """@brief 一次 Run 的统一上下文。"""
 
     run_id: str
     goal: str = ""

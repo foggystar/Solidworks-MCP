@@ -240,7 +240,7 @@ def write_preflight_report(value: str | Path | dict[str, Any], output_path: str 
 
 def main(argv: list[str] | None = None) -> int:
     """@brief 命令行入口。"""
-    parser = argparse.ArgumentParser(description="CAD Studio 复杂曲面/模具中性计划前置检查")
+    parser = argparse.ArgumentParser(description="SolidWorks MCP 复杂曲面/模具中性计划前置检查")
     parser.add_argument("--input", type=Path, required=True)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args(argv)

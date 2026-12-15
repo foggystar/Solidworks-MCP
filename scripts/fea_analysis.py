@@ -1,4 +1,4 @@
-"""@brief CAD Studio 开放求解器 FEA 输入校验、前置探测与受控执行。
+"""@brief SolidWorks MCP 开放求解器 FEA 输入校验、前置探测与受控执行。
 
 本模块只接受结构化有限元数据并生成白名单 CalculiX 输入文件。它不接受任意
 求解器参数、命令行或脚本；求解器缺失、计算失败或结果文件缺失时绝不伪造结果。
@@ -119,7 +119,7 @@ def _drive_roots() -> list[str]:
 
 
 def _standard_solver_candidates(solver: str) -> list[Path]:
-    """@brief 返回 CAD Studio 受控求解器的候选路径。
+    """@brief 返回 SolidWorks MCP 受控求解器的候选路径。
 
     顺序：环境变量 CADSTUDIO_SOLVER_DIRS 显式目录 → 本机各盘符下的受控相对路径。
     """
@@ -624,7 +624,7 @@ def build_calculix_input(value: str | Path | dict[str, Any], output_path: str | 
     if target.suffix.lower() != ".inp":
         raise ValueError("CalculiX 输入文件扩展名必须是 .inp。")
     target.parent.mkdir(parents=True, exist_ok=True)
-    lines = ["** CAD Studio generated; structured whitelist only", "*HEADING", request["analysisId"], "*NODE"]
+    lines = ["** SolidWorks MCP generated; structured whitelist only", "*HEADING", request["analysisId"], "*NODE"]
     for node in request["mesh"]["nodes"]:
         lines.append(f"{node['id']},{float(node['x']):.12g},{float(node['y']):.12g},{float(node['z']):.12g}")
     for kind in _ELEMENT_NODES:
@@ -791,7 +791,7 @@ def run_analysis(value: str | Path | dict[str, Any], output_dir: str | Path, *, 
 
 def main(argv: list[str] | None = None) -> int:
     """@brief 命令行入口。"""
-    parser = argparse.ArgumentParser(description="CAD Studio 开放求解器 FEA")
+    parser = argparse.ArgumentParser(description="SolidWorks MCP 开放求解器 FEA")
     sub = parser.add_subparsers(dest="command", required=True)
     preflight = sub.add_parser("preflight")
     preflight.add_argument("--solver", choices=("auto", "calculix", "elmer"), default="auto")

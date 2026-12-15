@@ -60,7 +60,6 @@ _ERROR_CODE_KIND: dict[str, ErrorKind] = {
     # TRANSIENT
     "occt_timeout": ErrorKind.TRANSIENT,
     "drawing_pdf_text_parse_failed": ErrorKind.TRANSIENT,
-    "autocad_com_unstable": ErrorKind.TRANSIENT,
     # INVALID_ARGUMENT
     "invalid_neutral_document": ErrorKind.INVALID_ARGUMENT,
     "dfm_unknown_process": ErrorKind.INVALID_ARGUMENT,
@@ -76,7 +75,6 @@ _ERROR_CODE_KIND: dict[str, ErrorKind] = {
     # ENVIRONMENT_MISSING
     "fea_solver_missing": ErrorKind.ENVIRONMENT_MISSING,
     "dotnet_sdk_missing": ErrorKind.ENVIRONMENT_MISSING,
-    "autocad_not_found": ErrorKind.ENVIRONMENT_MISSING,
     "winget_missing": ErrorKind.ENVIRONMENT_MISSING,
     "windows_required": ErrorKind.ENVIRONMENT_MISSING,
     "advanced_geometry_runtime_missing": ErrorKind.ENVIRONMENT_MISSING,
@@ -85,14 +83,11 @@ _ERROR_CODE_KIND: dict[str, ErrorKind] = {
     "missing_runtime_requirement": ErrorKind.ENVIRONMENT_MISSING,
     "occt_dependency_or_capability_missing": ErrorKind.ENVIRONMENT_MISSING,
     "dfm_brep_evidence_required": ErrorKind.ENVIRONMENT_MISSING,
-    "autocad_core_console_prerequisite_missing": ErrorKind.ENVIRONMENT_MISSING,
     # TOOL_UNAVAILABLE
     "sketch_autodimension_call_failed": ErrorKind.TOOL_UNAVAILABLE,
-    "autocad_script_command_failed": ErrorKind.TOOL_UNAVAILABLE,
     # BACKEND_UNAVAILABLE
     "no_compatible_backend_available": ErrorKind.BACKEND_UNAVAILABLE,
     "no_language_substitution": ErrorKind.BACKEND_UNAVAILABLE,
-    "autocad_dotnet_runtime_not_verified": ErrorKind.BACKEND_UNAVAILABLE,
     "advanced_geometry_backend_unverified": ErrorKind.BACKEND_UNAVAILABLE,
     "occt_result_missing": ErrorKind.BACKEND_UNAVAILABLE,
     # VERIFICATION_FAILED
@@ -102,7 +97,6 @@ _ERROR_CODE_KIND: dict[str, ErrorKind] = {
     "drawing_structure_evidence_missing": ErrorKind.VERIFICATION_FAILED,
     "drawing_semantic_evidence_incomplete": ErrorKind.VERIFICATION_FAILED,
     "drawing_review_findings": ErrorKind.VERIFICATION_FAILED,
-    "autocad_dotnet_evidence_invalid": ErrorKind.VERIFICATION_FAILED,
     # USER_ACTION_REQUIRED
     "solidworks_busy_timeout": ErrorKind.USER_ACTION_REQUIRED,
     "known_host_revision_blocker": ErrorKind.USER_ACTION_REQUIRED,
@@ -114,7 +108,6 @@ _ERROR_CODE_KIND: dict[str, ErrorKind] = {
     "drawing_spec_capability_unsupported": ErrorKind.CAPABILITY_GAP,
     # FATAL
     "occt_geometry_failed": ErrorKind.FATAL,
-    "autocad_dotnet_build_failed": ErrorKind.FATAL,
     "drawing_sheet_setup_failed": ErrorKind.FATAL,
     "drawing_view_create_failed": ErrorKind.FATAL,
 }

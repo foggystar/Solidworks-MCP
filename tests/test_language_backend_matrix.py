@@ -1,4 +1,4 @@
-"""CAD Studio 多语言执行后端矩阵与确定性路由测试。"""
+"""SolidWorks MCP 多语言执行后端矩阵与确定性路由测试。"""
 
 from __future__ import annotations
 
@@ -20,10 +20,19 @@ from capabilities import (  # noqa: E402
 
 def test_backend_matrix_is_valid_and_covers_multiple_languages() -> None:
     """@brief 真源必须包含 Python、C#、C++ 与无头开放格式路径。"""
-    snapshot = backend_route_snapshot(load_capabilities())
-
-    assert snapshot["backend_count"] >= 10
-    assert snapshot["route_count"] >= 11
+    manifest = load_capabilities()
+    snapshot = backend_route_snapshot(manifest)
+    assert set(manifest["backend_catalog"]) == {
+        "solidworks-com-pywin32", "solidworks-com-comtypes", "solidworks-csharp-pia",
+        "solidworks-csharp-addin", "solidworks-native-cpp", "solidworks-swbasic",
+        "headless-occt-python", "external-solver-python", "local-python",
+    }
+    assert {route["id"] for route in manifest["operation_routes"]} == {
+        "solidworks_standard_automation", "solidworks_typed_safearray", "solidworks_pointer_array_api",
+        "fillet_hold_lines_exact", "solidworks_addin_ui_events", "solidworks_configuration_family",
+        "headless_open_geometry", "external_fea", "drawing_exact_text_bounds",
+        "solidworks_routing_native_authoring",
+    }
     assert {"Python", "C#", "C++", "SWBasic/VBA"} <= set(snapshot["languages"])
     assert "fillet_hold_lines_exact" in snapshot["operation_ids"]
     assert "solidworks_addin_ui_events" in snapshot["operation_ids"]

@@ -1,7 +1,7 @@
 [project]
 name = "solidworks-automation-skill"
 version = "2.2.0"
-description = "Local MCP server for controlled SolidWorks and CAD Studio automation"
+description = "Local MCP server for controlled SolidWorks automation"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
@@ -21,9 +21,9 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/wzyn20051216/solidworks-automation-skill"
-Repository = "https://github.com/wzyn20051216/solidworks-automation-skill"
-Issues = "https://github.com/wzyn20051216/solidworks-automation-skill/issues"
+Homepage = "https://github.com/foggystar/Solidworks-MCP"
+Repository = "https://github.com/foggystar/Solidworks-MCP"
+Issues = "https://github.com/foggystar/Solidworks-MCP/issues"
 
 [tool.uv]
 package = false

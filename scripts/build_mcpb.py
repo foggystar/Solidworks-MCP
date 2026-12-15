@@ -8,16 +8,35 @@ from pathlib import Path
 import subprocess
 import zipfile
 
-try:
-    from .build_skill_release import release_version
-    from .sync_bundled_skill import ROOT, collect_runtime_files
-except ImportError:
-    from build_skill_release import release_version
-    from sync_bundled_skill import ROOT, collect_runtime_files
+ROOT = Path(__file__).resolve().parents[1]
+RUNTIME_DIRS = ("agents", "dotnet", "examples", "mcp-server", "profiles/drc",
+                "references", "scripts", "subskills", "skills")
+RUNTIME_FILES = ("README.md", "SKILL.md", "SUBSKILLS.md", "capabilities.yaml",
+                 "golden-workflows.yaml", "requirements.txt", "requirements-mesh.txt",
+                 "requirements-occt.txt", "requirements-pdf.txt")
 
-EXTRA_FILES = ("manifest.json", "pyproject.toml", "uv.lock", "LICENSE", "config/runtime.example.json")
+
+def release_version(root: Path) -> str:
+    """MCPB and the Python package share a version, independent of the Codex plugin."""
+    return json.loads((root / "package.json").read_text(encoding="utf-8"))["version"]
+
+
+def collect_runtime_files(root: Path) -> dict[Path, Path]:
+    """Select runtime paths only. The caller further restricts them to the Git index."""
+    files = {Path(name): root / name for name in RUNTIME_FILES}
+    for directory in RUNTIME_DIRS:
+        for path in (root / directory).rglob("*"):
+            if path.is_file() and not {"__pycache__", "bin", "obj", "node_modules"}.intersection(path.relative_to(root).parts):
+                files[path.relative_to(root)] = path
+    return files
+
+
+EXTRA_FILES = ("manifest.json", "pyproject.toml", "uv.lock", "LICENSE")
 REQUIRED_FILES = {
     "mcp-server/server.py",
+    "scripts/core/contracts.py",
+    "mcp-server/operation_mode.py",
+    "scripts/sw_review_tools/native.py",
     "mcp-server/start_mcpb.ps1",
     "references/mcp-server.md",
     "subskills/solidworks-engineering-drawing/schemas/drawing_spec.schema.json",

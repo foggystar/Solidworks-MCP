@@ -138,9 +138,9 @@
 
 | 文件 | 用途 | 运行命令 |
 |---|---|---|
-| `part.cadstudio.json` | NeutralCadDocument 最小完整样例（盒体 + 圆柱凸台，含制造元数据） | `python scripts\cad_studio.py write-open-format --input examples\part.cadstudio.json --out-dir output --formats cadstudio step stl` |
+| `part.cadstudio.json` | NeutralCadDocument 最小完整样例（盒体 + 圆柱凸台，含制造元数据） | `python scripts\headless_cad_writer.py --input examples\part.cadstudio.json --out-dir output --formats cadstudio step stl` |
 | `supplier-profile.json` | DFM 供应商能力档案样例（`cadstudio.dfm-profile` 1.0） | 见下方 `check-dfm` |
-| `fea_tetra_static.json` | 四面体线性静力分析请求 | `python scripts\cad_studio.py prepare-fea --input examples\fea_tetra_static.json --out-dir output\fea` |
+| `fea_tetra_static.json` | 四面体线性静力分析请求 | `python scripts\fea_analysis.py generate-calculix --input examples\fea_tetra_static.json --output output\fea.inp` |
 | `ocp_loft_adapter.json` | OCP 受限封闭直纹 Loft 请求 | 由 `scripts/headless_cad_writer.py` 消费 |
 | `weldment/coremark_hss1x1x16ga.json` | HSS 矩形焊接框架请求 | 见该文件头部注释 |
 | `generate_fea_convergence_example.py` | 生成网格收敛算例 | `python examples\generate_fea_convergence_example.py` |
@@ -169,7 +169,7 @@
 ### DFM 检查
 
 ```powershell
-python scripts\cad_studio.py check-dfm `
+python scripts\dfm_review.py `
   --input .\examples\part.cadstudio.json `
   --output .\output\dfm.json `
   --profile "$PWD\examples\supplier-profile.json"

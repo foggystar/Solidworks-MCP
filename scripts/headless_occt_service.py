@@ -8,15 +8,14 @@ from __future__ import annotations
 
 import argparse
 import json
-import sys
 import tempfile
 from pathlib import Path
 from typing import Any
 
-ROOT = Path(__file__).resolve().parents[1]
-DESKTOP = ROOT / "apps" / "desktop"
-if str(DESKTOP) not in sys.path:
-    sys.path.insert(0, str(DESKTOP))
+if __package__:
+    from .core.contracts import sha256_file
+else:
+    from core.contracts import sha256_file
 
 
 class UnsupportedFeatureError(ValueError):
@@ -184,7 +183,6 @@ def export_occt(
     from OCP.STEPControl import STEPControl_AsIs, STEPControl_Writer
     from OCP.StlAPI import StlAPI_Writer
 
-    from cad_workbench.cad_core_contracts import sha256_file
 
     document = json.loads(document_path.read_text(encoding="utf-8"))
     name = str(document.get("documentId") or document_path.stem).replace(" ", "_")
@@ -304,7 +302,7 @@ def _write_result(path: Path, payload: dict[str, Any]) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     """@brief 独立子进程 CLI 入口。"""
-    parser = argparse.ArgumentParser(description="CAD Studio OCCT/OCP 隔离几何服务")
+    parser = argparse.ArgumentParser(description="SolidWorks MCP OCCT/OCP 隔离几何服务")
     parser.add_argument("--input", type=Path, required=True)
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--formats", nargs="+", required=True)

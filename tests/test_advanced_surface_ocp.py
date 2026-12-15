@@ -113,7 +113,7 @@ def test_validate_surface_request_rejects_untrusted_brep_and_long_arc(tmp_path: 
 def test_advanced_surface_json_schema_accepts_smooth_loft() -> None:
     """@brief 公共高级曲面 Schema 应接受平滑 Loft 请求。"""
     jsonschema = pytest.importorskip("jsonschema")
-    schema_path = Path(__file__).parents[1] / "apps" / "desktop" / "cad_workbench" / "schemas" / "advanced_surface.schema.json"
+    schema_path = Path(__file__).parents[1] / "scripts" / "core" / "schemas" / "advanced_surface.schema.json"
     schema = jsonschema.loads(schema_path.read_text(encoding="utf-8")) if hasattr(jsonschema, "loads") else None
     if schema is None:
         import json

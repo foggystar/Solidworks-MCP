@@ -12,7 +12,6 @@
 | `solidworks-fillet-chamfer-cnc` | stable | CNC 安装座、参数/碰撞预检、语义选边、有界尺寸降级、孔槽和圆角口袋 | `subskills/solidworks-fillet-chamfer-cnc/SKILL.md` |
 | `solidworks-threaded-holes` | stable | M3-M12 螺纹孔、攻丝底孔、孔口倒角、螺纹属性和 STEP 输出 | `subskills/solidworks-threaded-holes/SKILL.md` |
 | `solidworks-engineering-drawing` | pilot | GB/T 第一角零件图/装配图、尺寸链、孔表、BOM、PDF/BMP 证据和制造交付审视 | `subskills/solidworks-engineering-drawing/SKILL.md` |
-| `autocad-automation` | stable | AutoCAD DWG/DXF 二维绘图、线稿矢量化、图层/文字/标注处理、导出和图纸自检 | `subskills/autocad-automation/SKILL.md` |
 
 ## 推荐路由
 
@@ -71,22 +70,6 @@ subskills/solidworks-fillet-chamfer-cnc/SKILL.md
 
 ```text
 subskills/solidworks-threaded-holes/SKILL.md
-```
-
-### autocad-automation
-
-用户说：
-
-- “用 AutoCAD 画这个”
-- “生成/修改 DWG 或 DXF”
-- “把这张图片线稿转成 CAD”
-- “批量检查图层、文字、块、外部参照”
-- “导出 AutoCAD 原生预览并审查”
-
-使用：
-
-```text
-subskills/autocad-automation/SKILL.md
 ```
 
 ### solidworks-engineering-drawing

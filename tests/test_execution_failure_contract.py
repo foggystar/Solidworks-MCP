@@ -8,7 +8,6 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "mcp-server"))
-sys.path.insert(0, str(ROOT / "apps" / "desktop"))
 from core.execution import execute_with_core, normalize_tool_payload
 
 
@@ -68,24 +67,3 @@ def test_mcp_json_and_markdown_expose_failure():
     raw = {"status": "ok", "feature_created": False}
     assert json.loads(server._result(raw, server.ResponseFormat.JSON))["status"] == "error"
     assert server._result(raw, server.ResponseFormat.MARKDOWN).startswith("# error")
-
-
-def test_worker_records_review_failure_as_core_failure(tmp_path):
-    """@brief 交付物缺失的任务，Queue 和 Core 都不得留有完成态。"""
-    from cad_workbench.queue_worker import process_job
-    path = tmp_path / "job.json"
-    path.write_text(json.dumps({"id": "review-fail", "kind": "create_shell",
-        "status": "queued", "expectedOutput": "STEP", "capabilities": []}), encoding="utf-8")
-    result = process_job(path, handlers={"create_shell": lambda _: {"message": "ok", "outputs": []}})
-    assert result["status"] == "failed"
-    assert result["executionAssessment"]["status"] == "failed"
-
-
-def test_worker_rejects_structured_handler_failure(tmp_path):
-    """@brief 不抛异常的失败 Handler 也必须阻断交付。"""
-    from cad_workbench.queue_worker import process_job
-    path = tmp_path / "job.json"
-    path.write_text(json.dumps({"id": "tool-fail", "kind": "create_shell", "status": "queued"}), encoding="utf-8")
-    result = process_job(path, handlers={"create_shell": lambda _: {"success": False, "message": "cut failed"}})
-    assert result["status"] == "failed"
-    assert result["executionAssessment"]["execution"]["success"] is False

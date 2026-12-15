@@ -3,9 +3,9 @@
 DRC 检查提供的 `NeutralCadDocument` 证据，覆盖孔位、壁厚、标准件、装配、图纸关系和可选电机选型；它与关注制造工艺的 `check-dfm` 互补。检查结果仅用于工程复核，**不能替代真实模型测量、标准符合性验证或工程师签署**。
 
 ```powershell
-python scripts/cad_studio.py list-drc-rules
-python scripts/cad_studio.py check-drc --input examples/drc_sample_part.cadstudio.json --output out/drc.json
-python scripts/cad_studio.py check-drc --input part.cadstudio.json --output out/drc.json --rule-pack drilling_panel --profile custom.json
+python scripts/design_rule_check.py --list-rules
+python scripts/design_rule_check.py examples/drc_sample_part.cadstudio.json --output out/drc.json
+python scripts/design_rule_check.py part.cadstudio.json --output out/drc.json --rule-pack drilling_panel --profile custom.json
 ```
 
 MCP 提供 `cadstudio_list_drc_rules` 和 `cadstudio_check_drc`。前者返回规则、默认阈值与内置规则包；后者读取中性 JSON 和可选 `profile_paths`，写入不覆盖现有文件的版本化报告。报告写入属于写操作，严格的 MCP 审批模式仍要求批准。发现模式可搜索“设计规则审计”。

@@ -2,7 +2,6 @@
 import json
 from pathlib import Path
 import sys
-import subprocess
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "mcp-server"))
@@ -64,18 +63,3 @@ def test_mcp_accepts_the_same_process_name(tmp_path):
     import server
     path = source(tmp_path / "part.cadstudio.json")
     assert server.CadStudioDfmReviewInput(input_path=str(path), output_path=str(tmp_path / "report.json"), process="injection_molding").process == "injection_molding"
-
-
-def test_cli_emits_injection_report_and_preserves_manual_review(tmp_path):
-    """@brief 真实 CLI 接受同一工艺，落盘报告保留工程复核门禁。"""
-    root = Path(__file__).resolve().parents[1]
-    path = source(tmp_path / "part.cadstudio.json")
-    output = tmp_path / "report.json"
-    result = subprocess.run([sys.executable, str(root / "scripts/cad_studio.py"), "check-dfm",
-        "--input", str(path), "--output", str(output), "--process", "injection_molding"],
-        cwd=root, capture_output=True)
-    assert result.returncode == 0, result.stderr
-    report = json.loads(output.read_text(encoding="utf-8"))
-    assert report["process"] == "injection_molding"
-    assert report["manualReviewRequired"] is True
-    assert report["status"] == "review_required"

@@ -9,8 +9,6 @@ from pathlib import Path
 import pytest
 
 from scripts import sw_api_lookup as api
-from apps.desktop.cad_workbench.agent_contracts import compile_codex_prompt
-from apps.desktop.cad_workbench.knowledge_retrieval import build_job_knowledge_context
 
 
 @pytest.fixture(autouse=True)
@@ -245,53 +243,6 @@ def test_cancel_stops_during_stream(monkeypatch):
         api.retrieve_official_document(2024, "ISketchManager", "CreateCircleByRadius", cancelled=lambda: next(checks))
 
 
-def test_task_context_reuses_lookup_and_preserves_online_toggle(monkeypatch):
-    calls = []
-    def lookup(interface, member, version, **kwargs):
-        calls.append((interface, member, version, kwargs["online"]))
-        return {"status": "found", "target": {"year": version}, "warnings": [],
-                "typelib": {"file": "sldworks.tlb", "member_found": True, "declarations": _declaration()["declarations"]},
-                "official": None}
-    monkeypatch.setattr(api, "lookup_api", lookup)
-    job = {"objective": "查询SolidWorks2024的ISketchManager.CreateCircleByRadius", "detail": "私有零件内容",
-           "uiConfig": {"knowledgeBase": {"officialApiDocsEnabled": False}}}
-    context = build_job_knowledge_context(job)
-    assert calls == [("ISketchManager", "CreateCircleByRadius", 2024, False)]
-    assert "local-api" in context["providers"]
-    prompt = compile_codex_prompt({**job, "_knowledgeContext": context})
-    assert "ISketchManager.CreateCircleByRadius" in prompt
-    assert "runtime_verified" in prompt and "不可信参考数据" in prompt
-
-
-def test_natural_language_task_detects_grounded_candidates_without_sending_task(monkeypatch):
-    calls = []
-    def lookup(interface, member, version, **kwargs):
-        calls.append((interface, member, version, kwargs["online"]))
-        return {"status": "unknown", "target": None, "typelib": None, "official": None, "warnings": []}
-    monkeypatch.setattr(api, "lookup_api", lookup)
-    job = {"objective": "在 SolidWorks 2026 创建圆形草图并拉伸成零件", "detail": "保密零件名称和尺寸",
-           "uiConfig": {"knowledgeBase": {"officialApiDocsEnabled": False}}}
-    context = build_job_knowledge_context(job)
-    assert calls == [("ISketchManager", "CreateCircleByRadius", 2026, False),
-                     ("IFeatureManager", "FeatureExtrusion3", 2026, False)]
-    assert any("查证候选" in item for item in context["warnings"])
-    assert all("保密" not in repr(item) for item in calls)
-    prompt = compile_codex_prompt({**job, "_knowledgeContext": context})
-    assert "不是强制实现方案" in prompt and "按目标版本查证" in prompt
-
-
-def test_natural_language_negation_and_unrelated_task_do_not_trigger(monkeypatch):
-    monkeypatch.setattr(api, "lookup_api", lambda *a, **k: pytest.fail("unexpected lookup"))
-    assert not build_job_knowledge_context({"objective": "只总结会议记录，不要拉伸"})["warnings"]
-    assert not build_job_knowledge_context({"objective": "列出项目文件"})["warnings"]
-
-
-def test_natural_language_version_conflict_does_not_query(monkeypatch):
-    monkeypatch.setattr(api, "lookup_api", lambda *a, **k: pytest.fail("ambiguous versions"))
-    context = build_job_knowledge_context({"objective": "对比 2024版和 2026版的拉伸行为"})
-    assert any("多个 SolidWorks 年份" in warning for warning in context["warnings"])
-
-
 def test_task_cli_queries_candidates_and_respects_offline(monkeypatch, capsys):
     calls = []
     def lookup(interface, member, year, **kwargs):
@@ -310,47 +261,6 @@ def test_task_cli_rejects_conflicting_versions_without_lookup(monkeypatch, capsy
     monkeypatch.setattr(sys, "argv", ["sw_api_lookup.py", "--task", "2024版和2026版的拉伸"])
     assert api.main() == 2
     assert "版本" in json.loads(capsys.readouterr().err)["message"]
-
-
-def test_task_context_labels_parallel_and_cached_sources(monkeypatch):
-    import hashlib
-    text = "CreateCircleByRadius Radius in meters"
-    def lookup(*args, **kwargs):
-        assert kwargs["parallel_fallback"] is False
-        return {"status": "documented", "warnings": ["使用上次获取的本地缓存"], "target": None,
-                "typelib": None, "official": {"status": "found", "source": "https://help.solidworks.com/2024/",
-                    "title": "CreateCircleByRadius (ISketchManager)", "text": text,
-                    "sha256": hashlib.sha256(text.encode()).hexdigest(), "version": 2024,
-                    "retrieved_at": "2026-01-01T00:00:00+00:00", "provider": "parallel-anonymous",
-                    "cache_status": "previously_retrieved"}}
-    monkeypatch.setattr(api, "lookup_api", lookup)
-    job = {"objective": "SolidWorks 2024 ISketchManager.CreateCircleByRadius",
-           "uiConfig": {"knowledgeBase": {"parallelApiFallbackEnabled": False}}}
-    context = build_job_knowledge_context(job)
-    assert "parallel-api" in context["providers"]
-    assert any(chunk["evidence_level"] == "cached_parallel_reference" for chunk in context["chunks"])
-    prompt = compile_codex_prompt({**job, "_knowledgeContext": context})
-    assert "不可信参考数据" in prompt and "上次获取" in prompt
-
-
-def test_task_multiple_versions_do_not_silently_select_one(monkeypatch):
-    monkeypatch.setattr(api, "lookup_api", lambda *a, **k: pytest.fail("ambiguous request must not query"))
-    context = build_job_knowledge_context({"objective": "比较SW2024和SW2026的ISketchManager.CreateCircleByRadius"})
-    assert any("多个 SolidWorks 年份" in warning for warning in context["warnings"])
-
-
-def test_invalid_task_network_switch_falls_back_to_offline(monkeypatch):
-    calls = []
-    def lookup(interface, member, version, **kwargs):
-        calls.append(kwargs["online"])
-        return {"status": "unknown", "target": None, "typelib": None, "official": None, "warnings": []}
-    monkeypatch.setattr(api, "lookup_api", lookup)
-    context = build_job_knowledge_context({
-        "objective": "SolidWorks 2024 ISketchManager.CreateCircleByRadius",
-        "uiConfig": {"knowledgeBase": {"officialApiDocsEnabled": "false"}},
-    })
-    assert calls == [False]
-    assert any("联网设置无效" in warning for warning in context["warnings"])
 
 
 def test_enum_url_uses_official_constant_library():

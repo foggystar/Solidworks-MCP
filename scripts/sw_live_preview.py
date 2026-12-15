@@ -1,4 +1,4 @@
-"""将当前任务的 SolidWorks 建模窗口预览写入 CAD Studio 队列。"""
+"""捕获 SolidWorks 窗口，按需写入指定的预览路径。"""
 
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -17,7 +17,7 @@ except ImportError:
 _target = ContextVar("solidworks_preview_target", default=None)
 _render_slot = Lock()
 _ENV_KEY = "CAD_STUDIO_SW_PREVIEW_PATH"
-# Matches MAX_FRAME_BYTES in the Tauri solidworks_preview_bytes reader.
+# Limit preview size before transferring an image to a client.
 _STUDIO_FRAME_LIMIT = 3 * 1024 * 1024
 
 

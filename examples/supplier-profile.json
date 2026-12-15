@@ -5,7 +5,7 @@
   "description": "示例供应商能力档案：三轴铣削 + 板金，仅用于演示 check-dfm 的输入格式，不代表任何真实供应商报价或验收结论。",
   "source": {
     "type": "example",
-    "name": "CAD Studio 示例",
+    "name": "SolidWorks MCP 示例",
     "revision": "1",
     "reference": "examples/README.md"
   },

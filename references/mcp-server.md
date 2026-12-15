@@ -81,7 +81,7 @@ agent 自动应答，不作为默认。服务端账本同样不隔离具有相�
 
 工具名前缀按能力边界区分：`cadstudio_` 用于无头开放格式、DFM、Routing、FEA 和复杂几何门禁；`solidworks_` 用于真实 SolidWorks COM 操作。
 
-CAD Studio 门禁工具：
+开放格式与工程审查工具
 
 - `cadstudio_resolve_backend`
 - `cadstudio_write_open_format`

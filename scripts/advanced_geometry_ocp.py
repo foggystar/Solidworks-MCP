@@ -41,7 +41,7 @@ def _suppress_native_stdout():
                 sys.stdout.flush()
             saved_stdout = os.dup(1)
         except (AttributeError, OSError):
-            # pythonw/Tauri GUI 进程可能没有控制台；此时也没有 CLI stdout 可被污染。
+            # pythonw 进程可能没有控制台；此时也没有 CLI stdout 可被污染。
             yield
             return
         null_stdout = None

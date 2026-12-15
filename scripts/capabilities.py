@@ -1,4 +1,4 @@
-"""@brief CAD Studio/SolidWorks Skill 的能力真源读取与门禁工具。"""
+"""@brief SolidWorks MCP Skill 的能力真源读取与门禁工具。"""
 
 from __future__ import annotations
 

@@ -1,6 +1,6 @@
 # SolidWorks MCP Server
 
-本目录提供一个本地 MCP Server，同时暴露无 CAD 开放格式工具和 SolidWorks COM 白名单工具。MCP 与 CAD Studio、Skill、CLI 共用能力清单和数据协议。
+本目录提供一个本地 MCP Server，同时暴露无 CAD 开放格式工具和 SolidWorks COM 白名单工具。MCP 与 Skill、CLI 共用能力清单和数据协议。
 
 推荐只启动 `server.py` 的本地 stdio 入口，内含全部视觉与原生审查工具。首次调用询问可见模式，默认开启。只需观察时也可单独使用 `vision.py`，传 `--controls` 增加临时控制与跨文件工具。两个独立连接不共享会话。详见[模式与工具](../references/native-review.md)和[启动、截图与视图](../docs/solidworks-vision.md)。
 
@@ -11,7 +11,7 @@ SolidWorks 是 Windows 桌面 COM 应用，不适合远程多客户端并发；�
 ## 环境要求
 
 - Windows 10/11
-- 仅调用 `cadstudio_write_open_format` 时不需要安装 SolidWorks/AutoCAD
+- 仅调用 `cadstudio_write_open_format` 时不需要安装 SolidWorks
 - 原生 SolidWorks 操作以 SolidWorks 2026 为支持与验收目标；安装后至少启动一次，完成 COM 注册
 - Python 3.10+
 - Python 依赖：
@@ -205,7 +205,6 @@ python .\scripts\build_smithery_mcpb.py `
 ```
 
 文件名带 `-smithery` 的变体用于 Smithery 的工具清单。桌面扩展请选标准包。
-Windows 正式发布同时提供 MCPB 和带签名的 CAD Studio 安装包。
 
 ## 多客户端自动注册
 
@@ -438,7 +437,7 @@ claude mcp add --scope user solidworks -- python C:\path\to\solidworks-automatio
 ## 设计原则
 
 - 不开放任意 Python/VBA 执行工具，避免 MCP 客户端直接执行不受控脚本。
-- CAD Studio 无头/门禁工具使用 `cadstudio_` 前缀，SolidWorks 原生工具使用 `solidworks_` 前缀，避免与其他 MCP server 冲突。
+- 无头与审查工具使用 `cadstudio_` 前缀，SolidWorks 原生工具使用 `solidworks_` 前缀，避免与其他 MCP server 冲突。
 - 所有 COM 操作串行执行，降低 SolidWorks 桌面会话崩溃概率。
 - 错误返回包含建议动作，方便 LLM 自行纠错。
 

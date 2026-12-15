@@ -236,7 +236,7 @@ def _wait_until_ready(sw, timeout_seconds):
 
 
 def close_owned_solidworks(sw, started_by_cad_studio, expected_pid=None):
-    """只退出由当前 CAD Studio 会话启动的 SolidWorks 实例。"""
+    """只退出由当前自动化会话启动的 SolidWorks 实例。"""
     if not started_by_cad_studio:
         return False
     if expected_pid is not None:

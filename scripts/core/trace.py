@@ -45,7 +45,7 @@ TRACE_EVENT_TYPES = frozenset(
     }
 )
 
-#: 与 queue_worker.event_path_for 相同的安全 ID 规则，避免引入新的事件文件命名。
+#: 保留兼容旧事件文件名的安全 ID 规则。
 _SAFE_ID_CHARS = re.compile(r"[^A-Za-z0-9_-]")
 _SENSITIVE_KEY = re.compile(
     r"prompt|api[_-]?key|token|secret|password|credential|authorization", re.IGNORECASE

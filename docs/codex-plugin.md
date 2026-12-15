@@ -24,7 +24,7 @@ codex mcp get solidworks --json
 
 ## 从开发到更新
 
-1. 在开发仓库中修改代码，发布前递增 `.codex-plugin/plugin.json` 的 `version`。插件版本独立于上游桌面程序版本。保持插件名与市场名稳定。
+1. 在开发仓库中修改代码，发布前递增 `.codex-plugin/plugin.json` 的 `version`。插件与 Python 包可分别维护版本。保持插件名与市场名稳定。
 2. 在仓库根目录直接验证工作区源码。协议检查不会启动 CAD。涉及桌面控制的变更另按[实机复测](../references/native-review.md#实机复测)验证。
 
    ```powershell

@@ -96,11 +96,14 @@ def test_codex_registration_handles_missing_server_stderr(monkeypatch, tmp_path)
     assert marker.read_text().strip() == "added"
 
 
-def test_doctor_json_remains_utf8_with_legacy_pipe_encoding():
+def test_doctor_json_remains_utf8_with_legacy_pipe_encoding(tmp_path):
+    # Keep the write probe out of the user's real Documents folder.
+    (tmp_path / "Documents").mkdir()
     result = subprocess.run(
         [sys.executable, str(ROOT / "scripts/cad_doctor.py"), "--live-cad"],
-        env={**os.environ, "PYTHONIOENCODING": "gbk", "PYTHONDONTWRITEBYTECODE": "1"},
+        env={**os.environ, "HOME": str(tmp_path), "USERPROFILE": str(tmp_path),
+             "PYTHONIOENCODING": "gbk", "PYTHONDONTWRITEBYTECODE": "1"},
         capture_output=True, encoding="utf-8", timeout=30)
     assert result.returncode == 0, result.stderr
     report = json.loads(result.stdout)
-    assert set(report["liveConnections"]) == {"solidworks", "autocad"}
+    assert set(report["liveConnections"]) == {"solidworks"}

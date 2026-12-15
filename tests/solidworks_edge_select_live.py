@@ -13,7 +13,7 @@ from scripts.sw_part import sketch, sketch_rectangle, sketch_circle, sketch_arc,
 from scripts.sw_review import run_review
 from scripts.sw_session import SolidWorksSession
 from scripts.sw_sketch_quality import fully_define_sketch
-from apps.desktop.cad_workbench.artifact_ledger import sha256_file
+from scripts.core.contracts import sha256_file
 
 
 def main():

@@ -1,13 +1,12 @@
 """双入口、双后端公共 CAD Core 契约测试。"""
 from pathlib import Path
 
-from apps.desktop.cad_workbench.cad_core_contracts import (
+from scripts.core.contracts import (
     EvidenceEdge,
     EvidenceGraph,
     EvidenceNode,
     NeutralCadDocument,
     NeutralFeature,
-    enrich_job_with_core_contracts,
     preview_manifest_for_artifact,
     read_json_contract,
     write_json_contract,
@@ -52,14 +51,3 @@ def test_evidence_graph_uses_stable_from_key(tmp_path: Path):
 
     assert payload["edges"][0]["from"] == "req:hole"
     assert payload["edges"][0]["relation"] == "implemented_by"
-
-
-def test_job_contract_adds_backend_and_preview_fields():
-    job = {"schemaVersion": "2.0", "requiredArtifacts": ["model", "preview"]}
-
-    enriched = enrich_job_with_core_contracts(job, preferred_backend="headless", preview_manifest="preview.json")
-
-    assert enriched["preferredBackend"] == "headless"
-    assert enriched["requiredOutputs"] == ["model", "preview"]
-    assert enriched["fallbackPolicy"] == "allow_open_formats"
-    assert enriched["previewManifest"] == "preview.json"

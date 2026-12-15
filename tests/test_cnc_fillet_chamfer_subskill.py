@@ -100,7 +100,7 @@ def test_basename_cannot_escape_output_directory(basename) -> None:
 
 
 def test_json_parameter_file_supports_wrapped_payload(tmp_path: Path) -> None:
-    """@brief VibeCAD/桌面端可复用 parameters 包装格式。"""
+    """@brief VibeCAD/MCP可复用 parameters 包装格式。"""
     path = tmp_path / "params.json"
     path.write_text(
         json.dumps({"schema_version": 2, "parameters": {"top_chamfer": 1.25}}),

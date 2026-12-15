@@ -1,4 +1,4 @@
-"""@brief MCP 只读产物适配：复用 Artifact Ledger，使用不透明 ID 与目录边界。"""
+"""@brief MCP 只读产物适配：使用不透明 ID 与目录边界。"""
 import hashlib
 import json
 import mimetypes
@@ -6,14 +6,14 @@ from pathlib import Path
 import re
 from uuid import uuid4
 
-from apps.desktop.cad_workbench.artifact_ledger import ledger_path_for, write_artifact_ledger
+from scripts.core.contracts import sha256_file
 
 _ID = re.compile(r"^(mcp-[0-9a-f]{32})-([0-9]{1,5})$")
 MAX_INLINE = 8 * 1024 * 1024
 
 
 class ArtifactAccess:
-    """@brief 产物 ID 关联既有交付事实；不建立第二份文件账本。"""
+    """@brief 按运行 ID 保存输出文件的路径、大小和 SHA-256。"""
     def __init__(self, root, queue_dir):
         self.root = Path(root).expanduser().resolve()
         self.queue_dir = Path(queue_dir).expanduser().resolve()
@@ -54,8 +54,17 @@ class ArtifactAccess:
         if not paths:
             return []
         run = "mcp-" + uuid4().hex
-        ledger = write_artifact_ledger(self.queue_dir, {"id": run, "runId": run, "kind": "mcp_tool", "executor": "mcp"},
-            {"outputs": [{"path": str(path)} for path in paths]})
+        ledger = {
+            "schemaVersion": "1.0", "jobId": run, "runId": run, "kind": "mcp_tool", "executor": "mcp",
+            "artifacts": [
+                {"path": str(path), "sizeBytes": path.stat().st_size, "sha256": sha256_file(path)}
+                for path in paths
+            ],
+        }
+        directory = self.queue_dir / "ledgers"
+        directory.mkdir(parents=True, exist_ok=True)
+        with (directory / f"{run}.ledger.json").open("x", encoding="utf-8") as stream:
+            json.dump(ledger, stream, ensure_ascii=False)
         refs = []
         for index, item in enumerate(ledger["artifacts"]):
             artifact_id = f"{run}-{index}"
@@ -69,7 +78,7 @@ class ArtifactAccess:
         match = _ID.fullmatch(str(artifact_id))
         if not match or offset < 0 or not 1 <= max_bytes <= MAX_INLINE:
             raise ValueError("产物 ID 或读取范围无效")
-        ledger = json.loads(ledger_path_for(self.queue_dir, match[1]).read_text(encoding="utf-8"))
+        ledger = json.loads((self.queue_dir / "ledgers" / f"{match[1]}.ledger.json").read_text(encoding="utf-8"))
         items = ledger["artifacts"]
         index = int(match[2])
         if index >= len(items):

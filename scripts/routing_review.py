@@ -501,7 +501,7 @@ def review_routing_file(input_path: str | Path, output_path: str | Path) -> dict
 
 def main(argv: list[str] | None = None) -> int:
     """@brief 命令行入口。"""
-    parser = argparse.ArgumentParser(description="CAD Studio Routing 中性校验与 SOLIDWORKS 前置探测")
+    parser = argparse.ArgumentParser(description="SolidWorks MCP Routing 中性校验与 SOLIDWORKS 前置探测")
     parser.add_argument("--preflight", action="store_true")
     parser.add_argument("--input", type=Path)
     parser.add_argument("--output", type=Path)

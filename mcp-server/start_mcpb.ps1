@@ -6,7 +6,7 @@ if (-not $uv -and $env:USERPROFILE) {
     if (Test-Path -LiteralPath $standalone -PathType Leaf) { $uv = $standalone }
 }
 if (-not $uv) {
-    [Console]::Error.WriteLine('CAD Studio MCPB requires uv. Install it in a terminal: winget install --id astral-sh.uv -e')
+    [Console]::Error.WriteLine('SolidWorks MCPB requires uv. Install it in a terminal: winget install --id astral-sh.uv -e')
     [Console]::Error.WriteLine('Other installation methods: https://docs.astral.sh/uv/getting-started/installation/')
     [Console]::Error.WriteLine('After installing, exit and reopen your MCP client, then enable this extension again.')
     exit 127

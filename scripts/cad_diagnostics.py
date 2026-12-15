@@ -1,4 +1,4 @@
-"""生成不包含 Prompt、密钥和完整私人路径的 CAD Studio 诊断包。"""
+"""生成不包含 Prompt、密钥和完整私人路径的 SolidWorks MCP 诊断包。"""
 from __future__ import annotations
 
 import argparse
@@ -48,7 +48,7 @@ def create_diagnostic_bundle(output: Path, *, events: Any = None) -> Path:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="导出脱敏 CAD Studio 诊断包")
+    parser = argparse.ArgumentParser(description="导出脱敏 SolidWorks MCP 诊断包")
     parser.add_argument("--output", type=Path, default=Path.cwd() / "cad-studio-diagnostics.zip")
     parser.add_argument("--events", type=Path, help="可选的本地事件 JSON，不会包含敏感字段")
     args = parser.parse_args(argv)

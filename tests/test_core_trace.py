@@ -51,7 +51,7 @@ def test_multiple_events_preserve_order(tmp_path):
 
 
 def test_legacy_schema_events_are_readable(tmp_path):
-    # 旧 queue_worker 事件（camelCase、job 维度、无 step_id）与新 trace 事件同文件共存
+    # 旧版事件（camelCase、job 维度、无 step_id）与新 trace 事件同文件共存
     legacy = {
         "type": "run.claimed",
         "jobId": "job-1",

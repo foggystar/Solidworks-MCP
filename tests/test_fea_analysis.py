@@ -421,7 +421,7 @@ def test_run_non_static_analysis_blocks_before_creating_output(tmp_path: Path) -
 def test_fea_json_schema_is_valid_and_accepts_golden_request() -> None:
     """@brief 公共 JSON Schema 本身及 1.0/1.1 黄金请求均应通过 Draft 2020-12。"""
     jsonschema = pytest.importorskip("jsonschema")
-    schema_path = Path(__file__).parents[1] / "apps" / "desktop" / "cad_workbench" / "schemas" / "fea_analysis.schema.json"
+    schema_path = Path(__file__).parents[1] / "scripts" / "core" / "schemas" / "fea_analysis.schema.json"
     schema = json.loads(schema_path.read_text(encoding="utf-8"))
     jsonschema.Draft202012Validator.check_schema(schema)
     jsonschema.validate(_request(), schema)

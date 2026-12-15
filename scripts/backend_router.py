@@ -1,4 +1,4 @@
-"""@brief 查询 CAD Studio 技能矩阵并选择最合适的语言执行后端。"""
+"""@brief 查询 SolidWorks MCP 技能矩阵并选择最合适的语言执行后端。"""
 
 from __future__ import annotations
 

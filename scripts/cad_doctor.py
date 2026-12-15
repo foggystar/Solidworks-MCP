@@ -1,6 +1,6 @@
-"""CAD Studio 环境诊断 CLI。
+"""SolidWorks MCP 环境诊断 CLI。
 
-默认只读取环境信息；--probe-cad 允许启动并清理自检实例。输出适合桌面端和 CI 消费的 JSON，
+默认只读取环境信息；--probe-cad 允许启动并清理自检实例。输出适合MCP 和 CI 消费的 JSON，
 并用稳定的检查 ID/状态帮助用户定位安装、依赖和权限问题。
 """
 from __future__ import annotations
@@ -60,7 +60,7 @@ def _check(
 
 
 def _collect_remediations(checks: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """@brief 将失败检查转换为去重后的桌面端/CLI 修复动作。"""
+    """@brief 将失败检查转换为去重后的CLI 修复动作。"""
     remediations: list[dict[str, Any]] = []
     seen: set[str] = set()
     agent_available = any(
@@ -119,6 +119,8 @@ def _solidworks_installation() -> dict[str, Any]:
 
 def probe_running_cad(product: str, installed: bool) -> dict[str, Any]:
     """只对已运行实例握手，失败时保留安装状态。"""
+    if product != "solidworks":
+        raise ValueError(f"Unsupported product: {product}")
     result = {"ok": False, "installed": installed, "mode": "unavailable"}
     try:
         import pythoncom
@@ -130,14 +132,14 @@ def probe_running_cad(product: str, installed: bool) -> dict[str, Any]:
     try:
         pythoncom.CoInitialize()
         initialized = True
-        prog_id = {"solidworks": "SldWorks.Application", "autocad": "AutoCAD.Application"}[product]
+        prog_id = "SldWorks.Application"
         try:
             app = win32com.client.GetActiveObject(prog_id)
         except Exception as error:
             if getattr(error, "hresult", None) == -2147221021:  # MK_E_UNAVAILABLE
                 return {**result, "mode": "not_running", "message": "已安装，尚未发现运行实例" if installed else "未发现安装或运行实例"}
             return {**result, "message": f"COM 握手不可用: {error}"}
-        member = getattr(app, "RevisionNumber" if product == "solidworks" else "Version")
+        member = getattr(app, "RevisionNumber")
         revision = member() if callable(member) else member
         if not isinstance(revision, str) or not revision.strip():
             raise RuntimeError("COM 未返回版本")
@@ -230,18 +232,6 @@ def run_doctor(*, probe_cad: bool = False, live_cad: bool = False) -> dict[str, 
         action="需要 SolidWorks 原生格式时，从官方渠道安装并完成授权",
         download_url="https://www.solidworks.com/",
     ))
-    autocad = discover_all()["autocad"]
-    autocad_ready = bool(autocad["installed"])
-    checks.append(_check(
-        "cad.autocad",
-        autocad_ready,
-        "AutoCAD 安装已发现" if autocad_ready else "未发现 AutoCAD；仅阻断原生 DWG 后端，DXF/SVG/PDF/PNG 无头交付仍可使用",
-        severity="warning",
-        code="AUTOCAD_READY" if autocad_ready else "AUTOCAD_NOT_FOUND",
-        action="需要原生 DWG 时，从 Autodesk 官方渠道安装并完成授权",
-        download_url="https://www.autodesk.com/products/autocad/overview",
-    ))
-
     documents = Path.home() / "Documents"
     documents_writable = _is_writable(documents)
     checks.append(_check(
@@ -249,7 +239,7 @@ def run_doctor(*, probe_cad: bool = False, live_cad: bool = False) -> dict[str, 
         documents_writable,
         f"文档目录可写: {documents.name}",
         code="DOCUMENTS_READY" if documents_writable else "DOCUMENTS_NOT_WRITABLE",
-        action="为文档目录授予当前用户写入权限，或在 CAD Studio 中选择其他输出目录",
+        action="为文档目录授予当前用户写入权限，或在 SolidWorks MCP 中选择其他输出目录",
         required=True,
     ))
     temp_writable = _is_writable(Path(os.environ.get("TEMP", str(Path.home()))))
@@ -288,7 +278,6 @@ def run_doctor(*, probe_cad: bool = False, live_cad: bool = False) -> dict[str, 
     if live_cad:
         live_connections = {
             "solidworks": probe_running_cad("solidworks", sw_ready),
-            "autocad": probe_running_cad("autocad", autocad_ready),
         }
 
     errors = sum(item["status"] == "error" for item in checks)
@@ -296,12 +285,11 @@ def run_doctor(*, probe_cad: bool = False, live_cad: bool = False) -> dict[str, 
     remediations = _collect_remediations(checks)
     return {
         "schemaVersion": "1.0",
-        "tool": "cad-studio doctor",
+        "tool": "solidworks-mcp doctor",
         "platform": platform.platform(aliased=True),
         "python": {"version": platform.python_version(), "executable": Path(sys.executable).name},
         "installations": {
             "solidworks": {key: value for key, value in sw.items() if key != "executables"},
-            "autocad": autocad,
         },
         "checks": checks,
         "liveConnections": live_connections,
@@ -313,9 +301,9 @@ def run_doctor(*, probe_cad: bool = False, live_cad: bool = False) -> dict[str, 
 def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
-    parser = argparse.ArgumentParser(description="诊断 CAD Studio 本地运行环境")
+    parser = argparse.ArgumentParser(description="诊断 SolidWorks MCP 本地运行环境")
     parser.add_argument("--probe-cad", action="store_true", help="在 COM 已注册时尝试连接 SolidWorks")
-    parser.add_argument("--live-cad", action="store_true", help="只握手已运行的 SolidWorks/AutoCAD 实例")
+    parser.add_argument("--live-cad", action="store_true", help="只握手已运行的 SolidWorks 实例")
     parser.add_argument("--output", type=Path, help="写入 JSON 文件")
     args = parser.parse_args(argv)
     result = run_doctor(probe_cad=args.probe_cad, live_cad=args.live_cad)

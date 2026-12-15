@@ -72,7 +72,6 @@ SolidWorks Revision、加载项和许可证条件传给路由器，不得把“�
 - 原生 C++ 仅承担官方限定接口和必要的底层高吞吐几何，必须做版本白名单、崩溃隔离和真机回归。
 - SWBasic/VBA 用于 SolidWorks 主线程最小复现和兼容性诊断，不能替代原生 C++。
 - Python/OCP 用于开放格式无头几何；它不能生成原生 SolidWorks 特征树。
-- AutoCAD 原生 DWG 数据库操作优先 C# .NET；不稳定的 ActiveX 不应继续由 Python 硬扛。
 - CalculiX/Elmer 使用 Python 生成输入、编排原生求解器并审计结果；通过不等于工程认证。
 
 ## 仍需继续扩展

@@ -1,4 +1,4 @@
-"""CAD Studio 能力门禁、诊断和连接策略回归测试。"""
+"""SolidWorks MCP 能力门禁、诊断和连接策略回归测试。"""
 from __future__ import annotations
 
 import json
@@ -8,12 +8,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
-sys.path.insert(0, str(ROOT / "apps" / "desktop"))
 
 from cad_diagnostics import create_diagnostic_bundle, _redact  # noqa: E402
 from cad_doctor import run_doctor  # noqa: E402
 from capabilities import capability_index, load_capabilities, unattended_allowed  # noqa: E402
-from cad_workbench.queue_worker import process_job, read_job  # noqa: E402
 from sw_connect import _prog_id_for_version, close_owned_solidworks  # noqa: E402
 import cad_installation  # noqa: E402
 from cad_installation import discover_installation, resolve_shortcut_target  # noqa: E402
@@ -40,39 +38,6 @@ def test_capability_manifest_marks_unverified_workflows():
     assert index["solidworks_addin_host"]["verified_versions"] == ["2026"]
     assert unattended_allowed(["part_and_features"]) is True
     assert unattended_allowed(["sheet_metal"]) is False
-
-
-def test_job_is_blocked_for_reference_only_capability(tmp_path):
-    path = tmp_path / "job.json"
-    job = {
-        "schemaVersion": "2.0",
-        "id": "job-blocked",
-        "runId": "run-blocked",
-        "kind": "create_shell",
-        "title": "钣金任务",
-        "detail": "门禁测试",
-        "status": "queued",
-        "progress": 0,
-        "createdAt": "2026-01-01T00:00:00+00:00",
-        "updatedAt": "2026-01-01T00:00:00+00:00",
-        "projectId": "project-test",
-        "conversationId": "conversation-test",
-        "inputs": [],
-        "stage": "intake",
-        "capabilitySnapshot": {},
-        "assumptions": [],
-        "requiredArtifacts": [],
-        "verificationEvidence": [],
-        "capabilities": ["sheet_metal"],
-        "policy": {"approval": "never"},
-    }
-    path.write_text(json.dumps(job), encoding="utf-8")
-    result = process_job(path, handlers={"create_shell": lambda _: {"message": "should not run"}})
-    assert result is not None
-    assert result["status"] == "blocked"
-    assert result["stage"] == "blocked"
-    assert "sheet_metal" in result["blockedReasons"][0]
-    assert read_job(path)["status"] == "blocked"
 
 
 def test_diagnostics_redacts_sensitive_values(tmp_path):
@@ -115,11 +80,6 @@ def test_doctor_missing_environment_includes_download_remediations(monkeypatch):
             "available": [],
         },
     )
-    monkeypatch.setattr(
-        cad_doctor,
-        "discover_all",
-        lambda: {"autocad": {"installed": False, "executable": None}},
-    )
     monkeypatch.setattr(fea_analysis, "discover_solver", lambda _solver: {"status": "blocked"})
 
     result = run_doctor()
@@ -131,9 +91,7 @@ def test_doctor_missing_environment_includes_download_remediations(monkeypatch):
     assert "CADSTUDIO_CALCULIX_EXE" in remediations["solver.calculix"]["title"]
     assert remediations["solver.calculix"]["downloadUrl"] == "https://www.calculix.de/"
     assert remediations["cad.solidworks"]["downloadUrl"] == "https://www.solidworks.com/"
-    assert remediations["cad.autocad"]["downloadUrl"].startswith("https://www.autodesk.com/")
     assert "开放格式仍可使用" in next(item["message"] for item in result["checks"] if item["id"] == "cad.solidworks")
-    assert "DXF/SVG/PDF/PNG" in next(item["message"] for item in result["checks"] if item["id"] == "cad.autocad")
 
 
 def test_doctor_does_not_prompt_for_other_agents_when_one_is_available(monkeypatch):
@@ -173,22 +131,6 @@ def test_installer_shortcut_resolves_real_solidworks_executable():
     )
     assert Path(r"E:\Solidworks\SOLIDWORKS\SLDWORKS.exe") in candidates
     assert Path(r"C:\WINDOWS\Installer\{demo}\i386_SldWorks.exe") not in candidates
-
-
-def test_direct_autocad_shortcut_target_is_preserved():
-    candidates = resolve_shortcut_target(
-        r"D:\AutoCAD 2024\acad.exe",
-        r"D:\AutoCAD 2024\UserDataCache",
-        "acad.exe",
-    )
-    assert Path(r"D:\AutoCAD 2024\acad.exe") in candidates
-
-
-def test_discover_installation_supports_injected_filesystem():
-    # 发现逻辑接受 exists 注入，CI 不需要安装 CAD 也能覆盖候选排序与结构。
-    result = discover_installation("autocad", exists=lambda path: str(path).lower() == r"d:\autocad 2024\acad.exe")
-    assert result["installed"] is True
-    assert result["executable"].lower().endswith(r"autocad 2024\acad.exe")
 
 
 def test_discover_installation_prefers_newest_uninstall_registry_entry(monkeypatch):

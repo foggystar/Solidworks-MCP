@@ -20,12 +20,13 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-ROOT = Path(__file__).resolve().parents[1]
-DESKTOP = ROOT / "apps" / "desktop"
-if str(DESKTOP) not in sys.path:
-    sys.path.insert(0, str(DESKTOP))
+if __package__:
+    from .core.contracts import preview_manifest_for_artifact, sha256_file, write_json_contract
+else:
+    from core.contracts import preview_manifest_for_artifact, sha256_file, write_json_contract
 
-from cad_workbench.cad_core_contracts import preview_manifest_for_artifact, sha256_file, write_json_contract  # noqa: E402
+ROOT = Path(__file__).resolve().parents[1]
+
 try:  # noqa: E402
     from dxf_preview_scene import dxf_to_preview_scene
 except ModuleNotFoundError:  # noqa: E402
@@ -203,7 +204,7 @@ def write_ascii_stl(path: Path, name: str, triangles: list[Triangle]) -> None:
 
 def write_obj(path: Path, triangles: list[Triangle]) -> None:
     """@brief 写出 Wavefront OBJ，使用每三角形独立顶点以保持实现简单可靠。"""
-    lines = ["# CAD Studio headless OBJ"]
+    lines = ["# SolidWorks MCP headless OBJ"]
     for triangle in triangles:
         for x, y, z in triangle:
             lines.append(f"v {x:.9g} {y:.9g} {z:.9g}")
@@ -342,7 +343,7 @@ def write_dxf(path: Path, document: dict[str, Any]) -> None:
     if isinstance(drawing, dict) and bool(drawing.get("includeFrame")):
         _add_gbt_frame(msp, document, drawing)
     else:
-        msp.add_text(str(document.get("title") or document.get("documentId") or "CAD Studio"), height=3, dxfattribs={"layer": "TEXT"}).set_placement((0, -18))
+        msp.add_text(str(document.get("title") or document.get("documentId") or "SolidWorks MCP"), height=3, dxfattribs={"layer": "TEXT"}).set_placement((0, -18))
     doc.saveas(path)
 
 
@@ -372,7 +373,7 @@ def _add_gbt_frame(modelspace: Any, document: dict[str, Any], drawing: dict[str,
         ("材料", str(drawing.get("material") or "待确认"), tx0 + 3, ty0 + 14),
         ("比例", str(drawing.get("scale") or "1:1"), tx0 + title_width * 0.64, ty0 + 34),
         ("单位", str(document.get("units") or "mm"), tx0 + title_width * 0.64, ty0 + 25),
-        ("设计", str(drawing.get("designer") or "CAD Studio"), tx0 + title_width * 0.64, ty0 + 14),
+        ("设计", str(drawing.get("designer") or "SolidWorks MCP"), tx0 + title_width * 0.64, ty0 + 14),
         ("审核", str(drawing.get("reviewer") or "待复核"), tx0 + title_width * 0.64, ty0 + 4),
     ]
     for label, value, x, y in fields:
@@ -385,7 +386,7 @@ def write_svg(path: Path, document: dict[str, Any]) -> None:
     min_x, min_y, max_x, max_y = bounds
     width = max(max_x - min_x, 1.0)
     height = max(max_y - min_y, 1.0)
-    title = html.escape(str(document.get("title") or document.get("documentId") or "CAD Studio"))
+    title = html.escape(str(document.get("title") or document.get("documentId") or "SolidWorks MCP"))
     svg = [
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{min_x:.6g} {-max_y:.6g} {width:.6g} {height:.6g}">',
         f"<title>{title}</title>",
@@ -432,7 +433,7 @@ def write_pdf(path: Path, document: dict[str, Any]) -> None:
             commands.append(f"{points[0][0]:.3f} {points[0][1]:.3f} m")
             commands.extend(f"{px:.3f} {py:.3f} l" for px, py in points[1:])
             commands.append("h S")
-    title = _pdf_escape(str(document.get("title") or document.get("documentId") or "CAD Studio"))
+    title = _pdf_escape(str(document.get("title") or document.get("documentId") or "SolidWorks MCP"))
     commands.append(f"0.28 0.33 0.41 rg BT /F1 10 Tf 12 12 Td ({title}) Tj ET")
     content = ("\n".join(commands) + "\n").encode("ascii", errors="ignore")
     objects = [
@@ -693,7 +694,7 @@ def export_headless(document_path: Path, out_dir: Path, formats: list[str]) -> d
 
 def main(argv: list[str] | None = None) -> int:
     """@brief CLI 入口。"""
-    parser = argparse.ArgumentParser(description="CAD Studio 无头开放格式写入器")
+    parser = argparse.ArgumentParser(description="SolidWorks MCP 无头开放格式写入器")
     parser.add_argument("--input", type=Path, required=True, help="NeutralCadDocument .cadstudio.json")
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--formats", nargs="+", default=["cadstudio", "step", "iges", "brep", "stl", "obj", "glb", "dxf", "svg", "pdf", "png"])

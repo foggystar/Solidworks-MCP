@@ -232,8 +232,6 @@ print(result["status"], result["interference_count"], result["items"])
 
 原生对象为 `IAssemblyDoc.InterferenceDetectionManager`；`GetInterferences()` 执行计算，
 必须在读取数量、干涉体积和组件之后才调用 `Done()` 释放管理器。零干涉不能单独证明装配正确。
-多零件结构 Golden 的 Mate、约束状态、自由度和交付验收规范见
-[P0-2 双指夹爪验收](../docs/architecture/real-golden-parallel-gripper-acceptance.md)。
 
 ## 大型装配体建议
 

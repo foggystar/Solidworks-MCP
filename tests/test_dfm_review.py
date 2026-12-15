@@ -502,7 +502,7 @@ def test_dfm_review_cli_accepts_profile_and_records_effective_limits(tmp_path: P
     completed = subprocess.run(
         [
             sys.executable,
-            "scripts/dfm_review.py",
+            "-X", "utf8", "scripts/dfm_review.py",
             "--input",
             str(source),
             "--output",
@@ -511,7 +511,7 @@ def test_dfm_review_cli_accepts_profile_and_records_effective_limits(tmp_path: P
             str(profile_path),
         ],
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         check=False,
     )
 

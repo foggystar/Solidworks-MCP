@@ -1417,11 +1417,12 @@ def _result(payload: Dict[str, Any], response_format: ResponseFormat) -> str:
 
 
 def _artifact_access():
-    """@brief 使用既有 CAD Studio 工作目录存账本；输出根由操作员配置。"""
+    """@brief 沿用既有账本路径，确保升级后仍可读取原先发布的产物。"""
     import tempfile
-    from apps.desktop.cad_workbench.queue_worker import default_tauri_queue_dir
+    base = os.environ.get("APPDATA") if os.name == "nt" else None
+    base = base or os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share"
     root = os.environ.get("SW_MCP_OUTPUT_ROOT") or str(Path(tempfile.gettempdir()) / "solidworks-automation-artifacts")
-    queue = os.environ.get("SW_MCP_QUEUE_DIR") or str(default_tauri_queue_dir())
+    queue = os.environ.get("SW_MCP_QUEUE_DIR") or Path(base) / "com.wzyn.cadstudio" / "queue"
     return ArtifactAccess(root, queue)
 
 
@@ -1553,7 +1554,7 @@ def _run_locked(operation, response_format: ResponseFormat, load_automation: boo
     annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
 )
 def cadstudio_resolve_backend(params: CadStudioBackendRouteInput) -> str:
-    """Select Python, C#, C++, SWBasic, OCCT, AutoCAD .NET, or an external solver."""
+    """Select Python, C#, C++, SWBasic, OCCT, or an external solver."""
 
     def op():
         from scripts.capabilities import resolve_operation_backend
@@ -1580,7 +1581,7 @@ def cadstudio_resolve_backend(params: CadStudioBackendRouteInput) -> str:
     },
 )
 def cadstudio_write_open_format(params: CadStudioOpenFormatInput) -> str:
-    """Write STEP/IGES/BREP/STL/OBJ/GLB/DXF/SVG/PDF/PNG without SolidWorks or AutoCAD."""
+    """Write STEP/IGES/BREP/STL/OBJ/GLB/DXF/SVG/PDF/PNG without launching a CAD application."""
 
     def op():
         from scripts.headless_cad_writer import export_headless

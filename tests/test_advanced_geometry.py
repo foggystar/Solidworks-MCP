@@ -95,7 +95,7 @@ def test_preflight_report_is_versioned_and_hashed(tmp_path: Path) -> None:
 def test_advanced_geometry_json_schema_is_valid() -> None:
     """@brief 公共 Schema 必须符合 Draft 2020-12。"""
     jsonschema = pytest.importorskip("jsonschema")
-    schema_path = Path(__file__).parents[1] / "apps" / "desktop" / "cad_workbench" / "schemas" / "advanced_geometry.schema.json"
+    schema_path = Path(__file__).parents[1] / "scripts" / "core" / "schemas" / "advanced_geometry.schema.json"
     schema = json.loads(schema_path.read_text(encoding="utf-8"))
     jsonschema.Draft202012Validator.check_schema(schema)
     jsonschema.validate(_plan(), schema)

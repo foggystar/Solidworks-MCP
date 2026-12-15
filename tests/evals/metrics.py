@@ -3,7 +3,7 @@
 把 Scenario 拆成 Nominal / Robustness / Safety 三组口径，不再把故意失败的
 fault-injection / guardrail Scenario 与正常业务 Scenario 混在同一个分母里。
 
-指标口径见 docs/architecture/v2-evaluation.md。
+基线数据见同目录 baseline.json。
 """
 from __future__ import annotations
 
