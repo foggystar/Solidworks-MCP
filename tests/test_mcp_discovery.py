@@ -608,7 +608,9 @@ def test_stdio_full_mode_keeps_legacy_surface(tmp_path):
     async def handler(session):
         listed = await session.list_tools()
         names = {tool.name for tool in listed.tools}
-        assert len(names) == 72
+        assert names == policy.registered_names(local=True)
+        assert {"sw_sketch_inspect", "sw_feature_dependencies", "sw_mate_inspect",
+                "sw_show_feature", "sw_compare_models", "sw_project_audit", "sw_operation_mode"} <= names
         assert names.isdisjoint(DISCOVERY_TOOLS)
         assert "solidworks_save_document" in names
 

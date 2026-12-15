@@ -36,7 +36,8 @@ def test_http_host_auth_image_and_binary_resource_roundtrip(tmp_path):
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
-    env = {**os.environ, "SW_MCP_TOKEN": token, "SW_MCP_OUTPUT_ROOT": str(output), "SW_MCP_QUEUE_DIR": str(queue)}
+    env = {**os.environ, "SW_MCP_TOKEN": token, "SW_MCP_OUTPUT_ROOT": str(output), "SW_MCP_QUEUE_DIR": str(queue),
+           "SW_MCP_DISCOVERY": "full"}
     with (tmp_path / "server.log").open("w") as log:
         process = subprocess.Popen([sys.executable, str(ROOT / "mcp-server/server.py"), "--transport", "streamable-http",
             "--host", "127.0.0.1", "--port", str(port), "--allow-host", "cad.example:*"], cwd=ROOT, env=env, stdout=log, stderr=log)
@@ -70,9 +71,14 @@ def test_http_host_auth_image_and_binary_resource_roundtrip(tmp_path):
                 async with httpx.AsyncClient(headers=headers, timeout=30, follow_redirects=True, trust_env=False) as client:
                     async with streamable_http_client(url, http_client=client) as (read, write, _):
                         async with ClientSession(read, write) as session:
-                            await session.initialize()
+                            init = await session.initialize()
+                            assert "sw_operation_mode" not in (init.instructions or "")
                             tools = await session.list_tools()
-                            assert "solidworks_create_basic_part" in {item.name for item in tools.tools}
+                            names = {item.name for item in tools.tools}
+                            assert "solidworks_create_basic_part" in names
+                            assert names.isdisjoint({"sw_operation_mode", "sw_windows", "sw_project_audit",
+                                                     "sw_compare_models", "sw_show_feature", "sw_see"})
+                            assert (await session.call_tool("sw_windows", {})).isError
                             preview = await session.call_tool("cadstudio_read_artifact", {"params": {"artifact_id": refs[0]["artifact_id"]}})
                             picture = next(item for item in preview.content if item.type == "image")
                             assert picture.mimeType == "image/png"

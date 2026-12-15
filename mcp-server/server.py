@@ -7,8 +7,8 @@ COM. It intentionally serializes all tool calls because SolidWorks COM is a
 single-user desktop automation surface.
 
 It speaks MCP over ``stdio`` by default. Pass ``--transport streamable-http`` to
-serve the same tools over HTTP instead, so a client running on another machine
-can connect without spawning a local child process.
+serve the base tools remotely. Session preferences and desktop review tools
+are registered only for the local stdio entry point.
 """
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Dict, Literal, Optional
 
-from mcp.server.fastmcp import Context, FastMCP
+from mcp.server.fastmcp import Context
 from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import CallToolResult, TextContent
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -57,6 +57,7 @@ from scripts.sw_preflight import missing_com_dependencies, solidworks_installed 
 from scripts.core.execution import normalize_tool_payload  # noqa: E402
 from artifact_access import ArtifactAccess, MAX_INLINE  # noqa: E402
 from document_identity import has_bound_document, verify_bound_document  # noqa: E402
+from operation_mode import INSTRUCTIONS, SessionMCP, visible as visible_mode  # noqa: E402
 
 
 pythoncom = None
@@ -91,7 +92,7 @@ def _load_automation_modules() -> None:
     build_spec = importlib.import_module("scripts.build_from_spec")
 
     exports = {
-        "connect_solidworks": connect.connect_solidworks,
+        "connect_solidworks": _session_connect,
         "create_empty_dispatch_variant": connect.create_empty_dispatch_variant,
         "get_com_member": connect.get_com_member,
         "mm": connect.mm,
@@ -197,7 +198,14 @@ def _load_automation_modules() -> None:
     _automation_loaded = True
 
 
-mcp = FastMCP(
+def _session_connect(*args, **kwargs):
+    from scripts.sw_connect import connect_solidworks
+    if not visible_mode() and len(args) < 3:
+        kwargs["visible"] = False
+    return connect_solidworks(*args, **kwargs)
+
+
+mcp = SessionMCP(
     "solidworks_mcp",
     instructions=(
         "Local SolidWorks automation over Windows COM. Tools operate on the "
@@ -4112,8 +4120,14 @@ def main() -> None:
         os.environ["SW_MCP_OUTPUT_ROOT"] = args.output_root
 
     if args.transport == "stdio":
+        from vision import register_local
+        register_local(mcp)
+        mcp._mcp_server.instructions = (
+            f"{mcp.instructions} {INSTRUCTIONS} 在搜索模式下用 sw_call_tool 调用 sw_operation_mode。"
+        )
         mcp.run(transport="stdio")
         return
+    mcp.interactive = False
     try:
         args.port = args.port if args.port is not None else int(os.environ.get("SW_MCP_PORT", "8000"))
     except ValueError:

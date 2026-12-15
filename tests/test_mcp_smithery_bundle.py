@@ -23,13 +23,14 @@ def test_tool_cards_match_search_and_full_surfaces():
     search = {card["name"] for card in collect_tool_cards(ROOT, "search")}
     full = {card["name"] for card in collect_tool_cards(ROOT, "full")}
     assert search == {"sw_search_tools", "sw_describe_tool", "sw_call_tool"}
-    assert len(full) == 72
+    assert len(full) == 87
+    assert {"sw_operation_mode", "sw_project_audit", "sw_show_feature"} <= full
     assert search.isdisjoint(full)
     with pytest.raises(ValueError):
         collect_tool_cards(ROOT, "unknown")
 
 
-@pytest.mark.parametrize("mode,expected", [("search", 3), ("full", 72)])
+@pytest.mark.parametrize("mode,expected", [("search", 3), ("full", 87)])
 def test_bundle_manifest_matches_selected_runtime(tmp_path, monkeypatch, mode, expected):
     source = tmp_path / "source.mcpb"
     target = tmp_path / "output.mcpb"

@@ -18,6 +18,11 @@ def collect_tool_cards(repo_root: Path, mode: str = "search") -> list[dict[str, 
         sys.path.insert(0, str(server_dir))
     import server  # noqa: PLC0415
     from gate import DISCOVERY_TOOLS  # noqa: PLC0415
+    from mcp.server.fastmcp import FastMCP
+    from vision import register_local
+
+    local = FastMCP("local tool cards")
+    register_local(local)
 
     return [
         {
@@ -25,7 +30,7 @@ def collect_tool_cards(repo_root: Path, mode: str = "search") -> list[dict[str, 
             "description": tool.description or "",
             "inputSchema": tool.parameters,
         }
-        for tool in server.mcp._tool_manager._tools.values()
+        for tool in (*server.mcp._tool_manager._tools.values(), *local._tool_manager.list_tools())
         if (tool.name in DISCOVERY_TOOLS) == (mode == "search")
     ]
 

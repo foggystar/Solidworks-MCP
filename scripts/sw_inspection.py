@@ -2,6 +2,7 @@
 import re
 
 from .sw_live_preview import get_com_member as read, _same_document
+from .sw_review_tools.native import features, kind as feature_type, optional
 
 _SKETCH_STATES = {1: "unknown", 2: "under", 3: "fully", 4: "over", 5: "no_solution",
                   6: "invalid", 7: "autosolve_off"}
@@ -27,6 +28,9 @@ def _parameters(model):
     equations, variables, drives = [], {}, {}
     for i in range(read(manager, "GetCount")):
         equation = read(manager, "Equation", i)
+        if not equation.strip() or equation.lstrip().startswith("'"):
+            equations.append(dict(expression=equation, comment=True))
+            continue
         lhs, sep, rhs = equation.partition("=")
         if not sep:
             raise ValueError("无法解析方程式")
@@ -50,7 +54,7 @@ def audit_model(model, tree, health):
     sketches, issues, defaults, errors = [], [], [], []
     features = {}
     for feature, depth in tree:
-        name, kind = read(feature, "Name"), read(feature, "GetTypeName2")
+        name, kind = read(feature, "Name"), feature_type(feature)
         if (name, kind) in features:
             continue
         state = health(feature)
@@ -73,6 +77,9 @@ def audit_model(model, tree, health):
     equations, variables, unused = [], [], []
     try:
         equations, variables, unused = _parameters(model)
+        disabled_count = optional(read(model, "GetEquationMgr"), "GetDisabledEquationCount")
+        if disabled_count is not None and disabled_count != sum(bool(e.get("disabled")) for e in equations):
+            errors.append("equations: 禁用标记与总数冲突，变量启用与引用关系待确认")
     except Exception as exc:
         errors.append("equations: " + str(exc)[:180])
     rebuild = read(read(model, "Extension"), "NeedsRebuild2")
@@ -84,7 +91,11 @@ def audit_model(model, tree, health):
                "feature_intent_and_references", "manufacturing_fit"]
     if read(model, "GetType", default=None) == 2:
         pending.append("component_audits_mates_interference_travel")
-    return dict(title=read(model, "GetTitle"), unit_system=units, needs_rebuild=rebuild,
+    actual = {label: mapping.get(optional(model, "GetUserPreferenceIntegerValue", key), "unknown")
+              for label, key, mapping in (("length", 47, {0:"mm", 1:"cm", 2:"m", 3:"in", 4:"ft"}),
+                                          ("mass", 259, {1:"mg", 2:"g", 3:"kg", 4:"lb"}),
+                                          ("time", 337, {1:"s", 2:"ms", 3:"min", 4:"h"}))}
+    return dict(title=read(model, "GetTitle"), unit_system=units, units=actual, needs_rebuild=rebuild,
                 status="incomplete" if errors else "review" if review else "checks_passed",
                 feature_count=len(features), feature_issues=issues, default_names=defaults,
                 sketches=sketches, equations=equations, globals=variables, unused_globals=unused,
@@ -92,9 +103,16 @@ def audit_model(model, tree, health):
                 features=[dict(name=n, type=t, health=h) for (n, t), h in features.items()])
 
 
-def audit(sw, model, component_name=None):
-    from .sw_assembly import iter_feature_tree
+def inspect_model(model):
     from .sw_review import _feature_health
+    result = audit_model(model, ((f, 0) for f in features(model)), _feature_health)
+    result["configuration"] = configuration(model)
+    if read(model, "GetType") == 2:
+        result["components"] = sorted(read(c, "Name2") for c in read(model, "GetComponents", True) or ())
+    return result
+
+
+def audit(sw, model, component_name=None):
 
     target = model
     if component_name:
@@ -105,10 +123,10 @@ def audit(sw, model, component_name=None):
     if read(target, "GetType") not in (1, 2):
         raise ValueError("参数审查仅支持零件或装配体")
     config = configuration(target)
-    result = audit_model(target, iter_feature_tree(target), _feature_health)
+    stamp = read(target, "GetUpdateStamp")
+    result = inspect_model(target)
     result.update(configuration=config, component=component_name)
-    if not component_name and read(model, "GetType") == 2:
-        result["components"] = sorted(read(c, "Name2") for c in read(model, "GetComponents", True) or ())
-    if not _same_document(read(sw, "ActiveDoc"), model) or config != configuration(target):
+    if (not _same_document(read(sw, "ActiveDoc"), model) or config != configuration(target)
+            or stamp != read(target, "GetUpdateStamp")):
         raise RuntimeError("审查期间文档或配置发生变化")
     return result

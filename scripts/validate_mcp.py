@@ -26,6 +26,10 @@ SERVER_PATH = ROOT / "mcp-server" / "server.py"
 DISCOVERY_TOOLS = {"sw_search_tools", "sw_describe_tool", "sw_call_tool"}
 
 REQUIRED_TOOLS = {
+    "solidworks_list_dimensions", "solidworks_extrude_sketch", "solidworks_delete_feature",
+    "sw_operation_mode", "sw_windows", "sw_see", "sw_dialogs", "sw_parametric_audit",
+    "sw_baseline", "sw_compare", "sw_pick", "sw_views", "sw_show_feature", "sw_sketch_inspect",
+    "sw_feature_dependencies", "sw_compare_models", "sw_mate_inspect", "sw_project_audit",
     "solidworks_inspect_native_geometry",
     "solidworks_build_round_sweeps",
     "solidworks_import_step_part",

@@ -1,4 +1,4 @@
-"""Read the running SolidWorks session without starting or activating it."""
+"""Inspect a running SolidWorks session and dispatch explicit desktop controls."""
 from __future__ import annotations
 
 from .sw_process import solidworks_processes
@@ -185,10 +185,27 @@ def _request(request):
     action, options = request["action"], request["options"].copy()
     if action == "capture":
         return pack_image(*capture(**options))
+    if action in ("project", "compare_models"):
+        from .sw_live_preview import get_com_member
+        from .sw_review_tools.files import run_files
+        pid = options.pop("process_id")
+        if pid not in (solidworks_processes() or {}) or dialogs(pid):
+            raise RuntimeError("请核对进程并先处理 SolidWorks 弹窗")
+        sw = _attach(pid)
+        if get_com_member(sw, "GetProcessID") != pid:
+            raise RuntimeError("SolidWorks PID 不匹配")
+        return run_files(sw, action, **options)
     from .sw_camera import pick, render_views, view_key
     from .sw_inspection import audit
 
     sw, model, pid, title = active_document(options.pop("process_id"), options.pop("expected_title"))
+    if action in ("show", "mate", "dependencies", "sketch"):
+        from .sw_review_tools.active import run_active
+        from .sw_review_tools.native import native_reads
+        if action == "show":
+            return run_active(sw, model, pid, action, **options)
+        with native_reads(sw):
+            return run_active(sw, model, pid, action, **options)
     if action == "pick":
         return pick(sw, model, pid, **options)
     if action == "views":

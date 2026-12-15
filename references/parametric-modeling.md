@@ -4,6 +4,8 @@
 
 ## 观察和定位
 
+先按[会话模式和原生审查](native-review.md)确认本次对话偏好，默认可见。按任务分别使用 `sw_show_feature` 展示步骤，`sw_sketch_inspect` 查看块实例和尺寸，`sw_feature_dependencies` 追踪父子引用，`sw_mate_inspect` 检查配合实体，`sw_compare_models` 对照不同文件，`sw_project_audit` 分页审查项目。后台模式跳过高亮与视图控制。
+
 1. 调用 `sw_windows` 确定进程，使用 `sw_see` 确认当前模型、标题和画面。多个实例必须区分 PID。出现阻塞时用 `sw_dialogs` 获取线索，不代替用户确认。
 2. 可以临时操作视图且已启用控制工具时，用 `sw_pick` 定位实体面及所属组件、特征。使用本次视口图的相对坐标，原样传递 `crop_box` 和 `frame_id`。几何边界、空孔、透明件或遮挡可能导致误判，核对特征名及原生尺寸后再决定修改目标。
 3. 需要检查内部结构时使用 `sw_views`，按实际基准面和偏移读取剖视。切换视角后重新确认画面。

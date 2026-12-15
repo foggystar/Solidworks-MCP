@@ -125,6 +125,14 @@ _NOTES: dict[str, str] = {
     "solidworks_delete_feature": "会删除特征树中的一个特征并重建文档。",
 }
 
+_LOCAL_EFFECTS = {
+    **{name: Effect.READ for name in ("sw_windows", "sw_see", "sw_dialogs", "sw_parametric_audit",
+       "sw_baseline", "sw_compare", "sw_mate_inspect", "sw_feature_dependencies", "sw_sketch_inspect",
+       "sw_operation_mode")},
+    **{name: Effect.WRITE for name in ("sw_views", "sw_pick", "sw_show_feature", "sw_compare_models",
+                                      "sw_project_audit")},
+}
+
 _EFFECTS: dict[str, Effect] = {
     **{name: Effect.READ for name in _READ},
     **{name: Effect.WRITE for name in _WRITE},
@@ -182,15 +190,15 @@ def classify(tool_name: str, arguments: Any = None) -> tuple[Effect, str]:
         if params.get("offline") is True or params.get("auto_install") is False:
             return Effect.READ, "本次关闭自动安装；查证可读取本地资料及历史缓存。"
         return Effect.WRITE, _NOTES[tool_name]
-    effect = _EFFECTS.get(tool_name, Effect.UNKNOWN)
+    effect = _EFFECTS.get(tool_name, _LOCAL_EFFECTS.get(tool_name, Effect.UNKNOWN))
     if effect is Effect.UNKNOWN:
         return effect, "未登记副作用的工具：默认拒绝，请先在 policy.py 补充分级。"
     return effect, _NOTES.get(tool_name, "")
 
 
-def registered_names() -> frozenset[str]:
+def registered_names(*, local=False) -> frozenset[str]:
     """策略表覆盖的全部工具名，用于测试断言注册表没有漏登记。"""
-    return frozenset(_EFFECTS)
+    return frozenset(_EFFECTS) | (frozenset(_LOCAL_EFFECTS) if local else frozenset())
 
 
 def requires_approval(effect: Effect) -> bool:

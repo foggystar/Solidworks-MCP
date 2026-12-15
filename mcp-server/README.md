@@ -2,11 +2,11 @@
 
 本目录提供一个本地 MCP Server，同时暴露无 CAD 开放格式工具和 SolidWorks COM 白名单工具。MCP 与 CAD Studio、Skill、CLI 共用能力清单和数据协议。
 
-查看、定位和审查已打开的文档时，可独立运行 [vision.py](../docs/solidworks-vision.md)。视觉工具和参数化审查提示词只通过本地 stdio 提供。默认只读，添加 `--controls` 可临时调整视图和选择集。下述 HTTP 服务不提供这些工具。
+推荐只启动 `server.py` 的本地 stdio 入口，内含全部视觉与原生审查工具。首次调用询问可见模式，默认开启。只需观察时也可单独使用 `vision.py`，传 `--controls` 增加临时控制与跨文件工具。两个独立连接不共享会话。详见[模式与工具](../references/native-review.md)和[启动、截图与视图](../docs/solidworks-vision.md)。
 
 SolidWorks 是 Windows 桌面 COM 应用，不适合远程多客户端并发；因此本 server 默认使用 `stdio`，并在内部用全局锁串行执行所有 SolidWorks 操作。
 
-除 `stdio` 外，还可用 `--transport streamable-http` 把同一套工具以 HTTP 方式暴露，供**不在同一台机器上**的 MCP 客户端连接（例如 Linux 上的 agent 远程驱动 Windows 上的 SolidWorks）。此时全局串行锁依然生效，请仍然只接一个客户端。
+远程场景可用 `--transport streamable-http`。HTTP 只提供原有的 72 个工具，不注册本地视觉工具、模式询问和审查提示词。请仍然只接一个客户端。
 
 ## 环境要求
 
@@ -32,7 +32,7 @@ python mcp-server\server.py
 
 ## 工具发现模式（默认）
 
-默认 `SW_MCP_DISCOVERY=search`：`tools/list` 只暴露三个发现入口，72 个原生工具可按需检索。
+默认使用 `SW_MCP_DISCOVERY=search`，`tools/list` 只暴露三个发现入口，本地 stdio 下 87 个原生工具可按需检索。
 默认信任客户端已取得当前任务授权，任务内调用不再逐次请求服务端批准；需要更严格控制时
 可启用 `server` 模式。初始工具列表体积可通过
 `python -m pytest -q tests/test_mcp_discovery_quality.py` 验证。
@@ -45,8 +45,7 @@ python mcp-server\server.py
 
 直接点名调用被隐藏的原生工具同样会经过网关，未知工具一律拒绝。
 
-需要客户端逐工具展示权限提示时，用 `SW_MCP_DISCOVERY=full` 显示全部 72 个命名工具。
-两种模式共用同一套执行检查；`stdio` 和 `--transport streamable-http` 行为一致。
+需要客户端逐工具展示权限提示时，用 `SW_MCP_DISCOVERY=full` 显示当前传输支持的全部命名工具。两种发现模式共用同一套执行检查。
 
 ### 环境变量
 
@@ -126,7 +125,7 @@ python scripts\validate_mcp.py --mode search
 ```
 
 发现模式校验会确认 3 个入口可见、每个必需工具都能按名称检索并读到 Schema；完整模式校验
-72 个工具全部可见。
+87 个本地工具全部可见。
 
 ## HTTP 传输（streamable-http）
 
@@ -178,7 +177,8 @@ python mcp-server\server.py --transport streamable-http --host 0.0.0.0 --port 80
 - 读取适配复用既有 Artifact Ledger；文件改变、目录越界或任意路径参数均不能作为已验证产物读取。
 
 远端输入仍需预先放到 CAD 主机；产物读取接口只服务已有交付文件。
-工具**当前共 72 个**。发现模式下这些工具不出现在 `tools/list` 中，但检索、Schema 读取和执行行为与完整模式一致。`cadstudio_list_drc_rules` 列出设计审计规则；`cadstudio_check_drc` 检查中性文档并写报告，属于写操作，严格模式需要审批。API 查证可按需配置依赖，其权限行为见上文。
+
+基础工具之外另有 [15 个本地视觉与审查工具](../references/native-review.md)。发现模式下通过检索入口读取 Schema 和执行。`cadstudio_list_drc_rules` 列出设计审计规则，`cadstudio_check_drc` 检查中性文档并写报告，属于写操作，严格模式需要审批。API 查证可按需配置依赖，其权限行为见上文。
 
 ## Windows MCPB 扩展
 

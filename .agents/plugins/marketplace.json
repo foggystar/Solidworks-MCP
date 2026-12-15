@@ -1,0 +1,20 @@
+{
+  "name": "foggystar",
+  "interface": {
+    "displayName": "FoggyStar"
+  },
+  "plugins": [
+    {
+      "name": "solidworks",
+      "source": {
+        "source": "local",
+        "path": "./"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

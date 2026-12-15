@@ -4,11 +4,11 @@
 
 让 Codex、Claude、Cursor 等 Agent 通过自然语言调用真实 CAD 软件，并对执行结果进行验证与追踪。
 
-**Solidworks-MCP 分支** 基于 [SolidWorks Automation Skill](https://github.com/wzyn20051216/solidworks-automation-skill) 开发，保留上游 MIT 许可。下方版本、安装包和发布记录来自上游。使用本分支新增功能请从源码运行。
+**Solidworks-MCP 分支** 基于 [SolidWorks Automation Skill](https://github.com/wzyn20051216/solidworks-automation-skill) 开发，保留上游 MIT 许可。下方桌面版本、安装包和发布记录来自上游。Codex 插件版本单独维护。
 
-[本地视觉 MCP 与免注册截图](docs/solidworks-vision.md) · [参数化建模和审查规范](references/parametric-modeling.md)
+[Codex 插件安装、更新与调用](docs/codex-plugin.md) · [首次使用与可见模式](docs/solidworks-vision.md) · [六项原生审查工具](references/native-review.md) · [参数化建模规范](references/parametric-modeling.md)
 
-视觉 MCP 可直接查看当前窗口、识别阻塞对话框、审查原生特征并对比修改前后。可选控制模式支持从截图定位实体面、组件聚焦、多角度和临时剖视。
+Codex 用户可从 GitHub 安装 `solidworks@foggystar`。安装后直接说「使用 SolidWorks MCP，在现有窗口只读展示当前模型的建模步骤」。插件通过一个本地 stdio 连接提供建模、截图、特征展示和原生审查。第一次调用时询问是否使用可见操作模式，默认开启。说“切到后台”或“恢复可见操作”即可在本次对话中更改。操作模式与写入审批独立。
 
 > Tool success is not treated as task success.
 
@@ -242,7 +242,7 @@ Artifacts + Evidence
 
 近期原生 SolidWorks 回归以 **2026 SP1.1** 为基线，部分能力另有 **2024** 真机记录。以 [能力清单](capabilities.yaml) 中对应能力的 `verified_versions`、等级和限制为准；未列出的版本需单独验证。环境诊断只检查安装和运行条件，工程功能按实际任务验收。
 
-**完整模式暴露 72 个命名工具；默认发现模式只暴露 3 个检索入口**（`sw_search_tools` /
+**本地 stdio 完整模式提供 87 个命名工具，HTTP 保持 72 个。默认发现模式只暴露 3 个检索入口**（`sw_search_tools` /
 `sw_describe_tool` / `sw_call_tool`）。原有命名工具保持兼容；发现模式
 按需检索；写操作经过策略检查，审批行为与信任边界取决于配置。模式切换、审批与回滚见
 [`mcp-server/README.md`](mcp-server/README.md)。

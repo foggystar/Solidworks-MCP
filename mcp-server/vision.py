@@ -9,9 +9,9 @@ import sys
 import threading
 import time
 import uuid
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
-from mcp.server.fastmcp import FastMCP
+from operation_mode import INSTRUCTIONS, SessionMCP, cad_slot, preference, sw_operation_mode, visible
 from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import CallToolResult, ImageContent, TextContent
 from pydantic import Field, GetPydanticSchema
@@ -20,10 +20,10 @@ from pydantic import Field, GetPydanticSchema
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-mcp = FastMCP("SolidWorks Vision")
+mcp = SessionMCP("SolidWorks Vision", instructions=INSTRUCTIONS)
 _Pid = Annotated[int, Field(gt=0)]
 _READ = {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False}
-_slot = threading.Lock()
+_slot = cad_slot
 _dialog_slot = threading.Lock()
 _Coordinate = Annotated[float, Field(ge=0, le=1)]
 
@@ -42,7 +42,7 @@ def _worker(action, **options):
         raise ToolError("上一次 SolidWorks 观察仍在进行，请稍后重试")
     try:
         timeout = 10 if action in ("capture", "windows", "dialogs") else 60
-        if action in ("views", "pick"):
+        if action in ("views", "pick", "show", "project", "compare_models", "mate", "dependencies", "sketch"):
             timeout = None  # The caller times out independently. Never kill a restoration handler.
         process = subprocess.run(
             [sys.executable, "-X", "utf8", "-m", "scripts.sw_vision"],
@@ -63,11 +63,14 @@ def _worker(action, **options):
 
 
 async def _control(action, timeout=60, **options):
+    if action in ("views", "pick", "show") and not visible():
+        raise ToolError("后台模式不改变相机或选择集")
     # Cancellation of to_thread stops waiting, not the worker. It retains the slot
     # until COM returns and all temporary view/selection changes have unwound.
     try:
-        return await asyncio.wait_for(asyncio.to_thread(
-            _worker, action, deadline=time.monotonic() + timeout, **options), timeout)
+        if action in ("views", "pick", "show", "project", "compare_models"):
+            options["deadline"] = time.monotonic() + timeout
+        return await asyncio.wait_for(asyncio.to_thread(_worker, action, **options), timeout)
     except asyncio.TimeoutError as exc:
         raise ToolError("视图操作超时，尚未确认恢复。请用 sw_dialogs 检查阻塞，勿并发修改模型。") from exc
 
@@ -122,17 +125,20 @@ async def sw_parametric_audit(process_id: _Pid, expected_title: str, component_n
                                    expected_title=expected_title, component_name=component_name or None)
 
 
-# Only one baseline per private stdio process. Never accept a file path or caller-supplied PNG.
+# Offline calls without a session use this fallback. MCP baselines are per conversation.
 _baseline = None
 
 
 @mcp.tool(annotations=_READ)
 async def sw_baseline(process_id: _Pid, expected_title: str) -> CallToolResult:
-    """记录修改前的活动模型、参数和视口。仅保留本 stdio 进程的最新一次，返回 baseline_id。"""
+    """记录修改前的活动模型、参数和视口。当前对话只保留最新一次，返回 baseline_id。"""
     global _baseline
     frame = await asyncio.to_thread(_worker, "snapshot", process_id=process_id, expected_title=expected_title)
     key = uuid.uuid4().hex
-    _baseline = (key, frame)
+    if preference() is not None:
+        preference().baseline = (key, frame)
+    else:
+        _baseline = (key, frame)
     return _image_result({**frame["meta"], "baseline_id": key,
                           "audit_status": frame["audit"]["status"]}, [frame])
 
@@ -145,7 +151,7 @@ async def sw_compare(baseline_id: str, required: list[str] | None = None,
     """
     from scripts.sw_compare import compare
 
-    saved = _baseline
+    saved = preference().baseline if preference() is not None else _baseline
     if not saved or saved[0] != baseline_id:
         raise ToolError("基准不存在或已过期，请先调用 sw_baseline")
     before = saved[1]
@@ -185,9 +191,70 @@ async def sw_views(
     return _image_result({"restored": result["restored"], "views": [f["meta"] for f in frames]}, frames)
 
 
-def enable_controls():
-    for fn in (sw_views, sw_pick):
-        mcp.add_tool(fn, annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False})
+@mcp.tool(annotations=_READ)
+async def sw_sketch_inspect(process_id: _Pid, expected_title: str, sketch_name: str) -> dict[str, Any]:
+    """检查草图的几何类型、构造线、约束、Fix、显示尺寸及草图块名称、倍率、位置和角度。"""
+    return await _control("sketch", process_id=process_id,
+                          expected_title=expected_title, feature_name=sketch_name)
+
+
+@mcp.tool(annotations=_READ)
+async def sw_feature_dependencies(process_id: _Pid, expected_title: str, feature_name: str) -> dict[str, Any]:
+    """追踪特征直接父子引用、拉伸终止条件、尺寸、修饰特征依赖和文档外部引用计数。"""
+    return await _control("dependencies", process_id=process_id,
+                          expected_title=expected_title, feature_name=feature_name)
+
+
+@mcp.tool(annotations=_READ)
+async def sw_mate_inspect(process_id: _Pid, expected_title: str, mate_name: str = "",
+                          component_name: str = "") -> dict[str, Any]:
+    """检查装配配合的实例、原生特征和圆柱面直径。可按本级配合名或组件实例名筛选。"""
+    return await _control("mate", process_id=process_id, expected_title=expected_title,
+                          mate_name=mate_name, component_name=component_name)
+
+
+async def sw_show_feature(process_id: _Pid, expected_title: str, feature_name: str,
+                          seconds: Annotated[float, Field(ge=0, le=15)] = 2) -> CallToolResult:
+    """在已有窗口临时高亮原生特征或草图，返回窗口截图并恢复选择集。仅限可见模式。"""
+    result = await _control("show", process_id=process_id, expected_title=expected_title,
+                            feature_name=feature_name, seconds=seconds)
+    return _image_result(result["meta"], [result])
+
+
+async def sw_compare_models(process_id: _Pid, left: str, right: str) -> dict[str, Any]:
+    """跨文件比较两个本地绝对路径的同类模型，含尺寸、特征、方程、草图、终止条件与块倍率。
+    工程图仅比较图纸名。复用已打开文档，其余临时只读打开。"""
+    return await _control("compare_models", process_id=process_id, left=left, right=right, visible=visible())
+
+
+async def sw_project_audit(process_id: _Pid, directory: str, recursive: bool = True,
+                           offset: Annotated[int, Field(ge=0)] = 0,
+                           limit: Annotated[int, Field(ge=1, le=100)] = 20,
+                           save_report: bool = False) -> dict[str, Any]:
+    """分页批量审查本地项目目录，临时只读打开模型，按 next_offset 继续。
+    仅用户明确要求保存时使用 save_report，在项目目录新建本页可搜索 HTML。"""
+    return await _control("project", timeout=180, process_id=process_id, directory=directory,
+                          recursive=recursive, offset=offset, limit=limit, save_report=save_report,
+                          visible=visible())
+
+
+_READ_TOOLS = (sw_windows, sw_see, sw_dialogs, sw_parametric_audit, sw_baseline, sw_compare,
+               sw_sketch_inspect, sw_feature_dependencies, sw_mate_inspect, sw_operation_mode)
+_CONTROLS = (sw_views, sw_pick, sw_show_feature, sw_compare_models, sw_project_audit)
+mcp.add_tool(sw_operation_mode, annotations=_READ)
+
+
+def enable_controls(server=mcp):
+    for fn in _CONTROLS:
+        server.add_tool(fn, annotations={**_READ, "readOnlyHint": False})
+
+
+def register_local(server):
+    """Only called by the local stdio entry point. Retain the modeling server's policy gate."""
+    for fn in _READ_TOOLS:
+        server.add_tool(fn, annotations=_READ)
+    enable_controls(server)
+    server.prompt()(solidworks_parametric_review)
 
 
 def main(argv=None):
@@ -198,7 +265,7 @@ def main(argv=None):
         mcp.run(transport="stdio")
         return
 
-    parser = argparse.ArgumentParser(description="无参数启动只读 MCP，单独传 --controls 启用临时视图控制，或单次截图。")
+    parser = argparse.ArgumentParser(description="无参数启动只读 MCP，--controls 启用视图和文件审查工具，或单次截图。")
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--list-windows", action="store_true")
     action.add_argument("--output", type=Path, help="新 PNG 文件，不覆盖已有文件")

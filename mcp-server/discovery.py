@@ -9,6 +9,15 @@ from typing import Any
 
 # 每组代表一个概念；同组中多个词命中只加一次分，避免格式/同义词堆叠。
 _CONCEPTS: tuple[tuple[str, ...], ...] = (
+    ("可见操作", "可见模式", "后台模式", "操作模式", "operation mode"),
+    ("高亮", "展示特征", "显示特征", "show feature"),
+    ("检查草图", "草图约束", "草图块", "sketch inspect"),
+    ("特征依赖", "父子引用", "父子关系", "终止条件", "feature dependencies"),
+    ("对比模型", "对比文件", "跨文件", "比较模型", "compare models"),
+    ("检查配合", "配合检查", "装配配合", "mate inspect"),
+    ("项目审查", "审查项目", "批量审查", "project audit"),
+    ("截图", "查看窗口", "当前画面", "screenshot"),
+    ("阻塞弹窗", "对话框", "弹窗", "dialogs"),
     # 建模特征
     ("干涉检查", "检查干涉", "干涉检测", "干涉", "interference"),
     ("拉伸凸台", "凸台拉伸", "草图拉伸", "草图", "拉伸", "extrude", "extrusion", "sketch"),

@@ -1,0 +1,20 @@
+{
+  "mcpServers": {
+    "solidworks": {
+      "command": "uv",
+      "args": [
+        "run",
+        "--frozen",
+        "--python",
+        "3.13",
+        "python",
+        "-X",
+        "utf8",
+        "mcp-server/server.py"
+      ],
+      "startup_timeout_sec": 120,
+      "tool_timeout_sec": 240,
+      "cwd": "."
+    }
+  }
+}

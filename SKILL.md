@@ -8,15 +8,21 @@ metadata: { "openclaw": { "homepage": "https://github.com/wzyn20051216/solidwork
 
 ## 快速开始
 
+### 对话开始与可见操作
+
+本地优先使用同一个 `server.py` stdio 连接。按[会话模式和原生审查](references/native-review.md)调用。首次使用先查 `sw_operation_mode`。服务器会请求表单，若返回转问提示，在对话中只询问一次“是否使用可见操作模式？默认使用”。如果用户已明确选择，直接设置该模式。用户之后明确要求切换时才更改。同一对话重连时，先恢复用户已明确选择的值，勿重复提问。操作模式与审批互相独立。
+
+可见模式优先复用用户已有窗口，展示建模步骤时通过 `sw_show_feature` 依次高亮关键草图和特征。后台模式不要主动切换窗口或调用视图控制。通过 `sw_sketch_inspect`、`sw_feature_dependencies`、`sw_mate_inspect` 核对原生证据。文件间差异用 `sw_compare_models`，目录级检查用 `sw_project_audit`，只有用户要求保存报告才指定 `save_report=true`。
+
 ### 原生参数化建模和验收
 
 创建、修改或审查原生模型时，先读[参数化建模与验收](references/parametric-modeling.md)。视觉 MCP 同时提供同源提示词 `solidworks_parametric_review`。使用 `sw_parametric_audit` 读取当前状态，修改前后用 `sw_baseline` 和 `sw_compare` 留证。独立组件、工程图和装配运动需分别核验。只读检查保留所有未执行项，不得宣称通过交付验收。
 
 ### 查看当前 SolidWorks 画面
 
-用户要求查看当前界面或核验显示结果时，优先调用独立视觉服务的 `sw_windows`，按窗口标题确定进程，再用 `sw_see(process_id=...)` 读取 PNG。工具栏、特征树用 `scope="window"`。细节用 `region=[左,上,右,下]`（完整源图的 0–1 比例）。窗口布局变化后先重看全图，勿复用固定像素坐标。后续截图将首次结果的 `title` 传给 `expected_title`。目标不明确时先澄清。工具未注册时见[免注册命令](docs/solidworks-vision.md)，运行后用图片查看工具读取新生成的 PNG。
+用户要求查看当前界面或核验显示结果时，先调用 `sw_windows`，按窗口标题确定进程，再用 `sw_see(process_id=...)` 读取 PNG。工具栏、特征树用 `scope="window"`。细节用 `region=[左,上,右,下]`（完整源图的 0–1 比例）。窗口布局变化后先重看全图，勿复用固定像素坐标。后续截图将首次结果的 `title` 传给 `expected_title`。目标不明确时先澄清。
 
-截图失败不得用旧图或全桌面截图替代。用 `sw_dialogs` 排查阻塞。仅在需要临时调整视图且已启用 `--controls` 时用 `sw_views`、`sw_pick`。尺寸、配合和干涉仍需通过原生接口核验。
+截图失败不得用旧图或全桌面截图替代。用 `sw_dialogs` 排查阻塞。仅在可见模式且工具已提供时用 `sw_views`、`sw_pick`。尺寸、配合和干涉仍需通过原生接口核验。
 
 ### 环境要求
 

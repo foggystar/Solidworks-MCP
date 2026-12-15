@@ -193,7 +193,8 @@ def test_mcp_image_is_not_serialized_as_text(monkeypatch):
     monkeypatch.setattr(vision, "_worker", worker)
     tools = asyncio.run(vision.mcp.list_tools())
     assert {t.name for t in tools} == {"sw_see", "sw_windows", "sw_dialogs", "sw_parametric_audit",
-                                        "sw_baseline", "sw_compare"}
+                                        "sw_baseline", "sw_compare", "sw_operation_mode", "sw_sketch_inspect",
+                                        "sw_mate_inspect", "sw_feature_dependencies"}
     region = next(t for t in tools if t.name == "sw_see").inputSchema["properties"]["region"]["anyOf"][0]
     assert region["items"]["type"] == "number" and region["minItems"] == region["maxItems"] == 4
     assert all(t.annotations.readOnlyHint for t in tools)
