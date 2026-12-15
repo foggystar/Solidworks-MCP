@@ -18,7 +18,7 @@ from scripts.sw_read_guard import SolidWorksReadGuard
 from scripts.sw_rename_copy import _open_checked, _sha256
 from scripts.sw_session import SolidWorksSession
 
-SCHEMA = Path(__file__).resolve().parents[1] / "subskills/solidworks-engineering-drawing/schemas/gdt_copy_spec.schema.json"
+SCHEMA = Path(__file__).resolve().parent / "schemas" / "gdt_copy_spec.schema.json"
 
 
 def inspect_targets(source):
@@ -319,7 +319,7 @@ def annotate_copy(source, plan, output_dir):
             rendering = inspect_pdf_dimension_rendering(pdf, structure)
             if rendering.get("status") != "pass":
                 raise RuntimeError("PDF 尺寸文字核验失败")
-            rendered = sw_drawing_review._MODULE._with_rendered_dimension_boxes(structure, rendering)
+            rendered = sw_drawing_review._with_rendered_dimension_boxes(structure, rendering)
             layout = review_drawing_layout(rendered, preview_evidence=[inspect_bmp_preview(path) for path in previews])
             report["layout"] = layout
             if layout.get("status") != "pass":

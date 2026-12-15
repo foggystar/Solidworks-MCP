@@ -380,7 +380,7 @@ def inspect_pdf_text_layout(path, *, maximum_spans=20000, minimum_overlap_area_p
     except ImportError:
         base.update({
             "error_code": "DRAWING_PDF_TEXT_PARSER_MISSING",
-            "message": "缺少 PyMuPDF；安装 requirements-pdf.txt 后可读取 PDF 真实文字边界。",
+            "message": "缺少 PyMuPDF。请在插件根目录运行 uv sync --frozen 后重试。",
         })
         return base
 

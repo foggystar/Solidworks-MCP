@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping
 
 
-MANIFEST_PATH = Path(__file__).resolve().parents[1] / "capabilities.yaml"
+MANIFEST_PATH = Path(__file__).resolve().with_name("capabilities.yaml")
 VALID_LEVELS = {"verified", "pilot", "reference_only", "not_implemented"}
 _YEAR_PATTERN = re.compile(r"(?<!\d)((?:19|20)\d{2})(?!\d)")
 VALID_ROUTE_SEMANTICS = {

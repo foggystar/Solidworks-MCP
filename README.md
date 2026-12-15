@@ -23,8 +23,8 @@ codex plugin add solidworks@foggystar
 
 打开模型，在 Codex 新对话中输入 **“使用 SolidWorks MCP”**，再接上表中的任一指令。每次对话首次使用时询问操作模式，默认可见。
 
-插件自带 [MCP 操作指南](skills/solidworks-mcp/SKILL.md) 和 [参数化建模 Skill](skills/solidworks-parametric-modeling/SKILL.md)。也可以直接指定 `$solidworks-parametric-modeling`，按制造工序规划特征、驱动尺寸和验收步骤。
+插件自带 [MCP 操作指南](docs/skills/solidworks-mcp/SKILL.md) 和 [参数化建模 Skill](docs/skills/solidworks-parametric-modeling/SKILL.md)。也可以直接指定 `$solidworks-parametric-modeling`，按制造工序规划特征、驱动尺寸和验收步骤。
 
-[更新与排错](docs/codex-plugin.md) · [其他客户端](mcp-server/README.md) · [开发与测试](CONTRIBUTING.md) · [安全说明](SECURITY.md)
+[更新与排错](docs/codex-plugin.md#从开发到更新) · [可见操作](docs/solidworks-vision.md) · [工具与配置](docs/mcp.md) · [安全说明](docs/security.md)
 
 基于 [wzyn20051216/solidworks-automation-skill](https://github.com/wzyn20051216/solidworks-automation-skill) 开发，采用 [MIT 许可](LICENSE)。

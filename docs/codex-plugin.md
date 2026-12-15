@@ -22,21 +22,16 @@ codex mcp get solidworks --json
 
 从插件 1.2.0 起，安装一次即可使用两个 Skill。
 
-- [`$solidworks-mcp`](../skills/solidworks-mcp/SKILL.md) 负责连接已有窗口、选择工具和展示操作。首次使用默认可见，详情见[对话偏好与原生审查](../references/native-review.md)。
-- [`$solidworks-parametric-modeling`](../skills/solidworks-parametric-modeling/SKILL.md) 负责规划制造工序、建立参数驱动关系并核验改型。可单独讨论方案，也可结合 MCP 检查实际模型。打印补偿示例仅供估算，优先采用项目实测数据。
+- [`$solidworks-mcp`](skills/solidworks-mcp/SKILL.md) 负责连接已有窗口、选择工具和展示操作。首次使用默认可见，详情见[对话偏好与原生审查](native-review.md)。
+- [`$solidworks-parametric-modeling`](skills/solidworks-parametric-modeling/SKILL.md) 负责规划制造工序、建立参数驱动关系并核验改型。可单独讨论方案，也可结合 MCP 检查实际模型。打印补偿示例仅供估算，优先采用项目实测数据。
 
 例如，“使用 $solidworks-parametric-modeling 和 SolidWorks MCP，只读检查当前弯管。解释加长直段时应修改哪个参数，以及如何保持壁厚和端孔位置。”
 
 ## 从开发到更新
 
 1. 在开发仓库中修改代码，发布前递增 `.codex-plugin/plugin.json` 的 `version`。插件与 Python 包可分别维护版本。保持插件名与市场名稳定。
-2. 在仓库根目录直接验证工作区源码。协议检查不会启动 CAD。涉及桌面控制的变更另按[实机复测](../references/native-review.md#实机复测)验证。
-
-   ```powershell
-   uv run --frozen --python 3.13 python -X utf8 scripts/validate_mcp.py
-   uv run --frozen --python 3.13 --with pytest python -X utf8 -m pytest -q tests/test_review_session.py tests/test_native_review_tools.py tests/test_sw_vision.py tests/test_mcp_discovery.py
-   ```
-3. 检查 `git status` 和 `git diff --cached`。只提交需要公开的代码、文档和测试，推送到 `origin/main`。本地模型、截图、凭据和未公开的个人配置留在本机。
+2. 用开发仓库的 [.mcp.json](../.mcp.json) 启动本地源码，检查工具发现和参数。涉及窗口、特征或装配时，用测试模型按[可见操作](solidworks-vision.md)复核。
+3. 检查 `git diff --cached`，将确认过的插件和文档推送至 `origin/main`。本地模型、截图、凭据和未公开的个人配置留在本机。
 4. 推送成功后，在开发仓库以外的目录执行更新。先刷新 Git 来源，再安装其中的插件版本，最后检查启用状态和工作目录。
 
 ```powershell

@@ -13,5 +13,5 @@
       "使用 SolidWorks MCP 查看当前窗口，解释活动模型的建模步骤，保持只读。"
     ]
   },
-  "skills": "./skills/"
+  "skills": "./docs/skills/"
 }

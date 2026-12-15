@@ -128,7 +128,7 @@ def probe_capabilities(check_solidworks: bool = True) -> dict:
         "notes": [
             "type_library_present 只证明本机安装包含接口定义，不证明许可证、当前文档或自动化实现已验证。",
             "implementation_status=reference_only/not_implemented 的能力禁止自动宣称完成。",
-            "language_backend_matrix 只定义适用边界；具体运行时仍须由 backend_router.py 按版本、依赖和接口语义选择。",
+            "language_backend_matrix 只定义适用边界；具体运行时仍须由 cadstudio_resolve_backend 按版本、依赖和接口语义选择。",
         ],
     }
     if missing or not check_solidworks:

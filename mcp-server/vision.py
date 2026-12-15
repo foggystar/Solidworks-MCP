@@ -31,7 +31,7 @@ _Coordinate = Annotated[float, Field(ge=0, le=1)]
 @mcp.prompt()
 def solidworks_parametric_review() -> str:
     """按原生建模规范进行 SolidWorks 参数化审查，区分只读证据与交付验收。"""
-    return (ROOT / "references" / "parametric-modeling.md").read_text(encoding="utf-8")
+    return (ROOT / "docs" / "parametric-modeling.md").read_text(encoding="utf-8")
 
 
 def _worker(action, **options):

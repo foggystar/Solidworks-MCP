@@ -4,7 +4,7 @@
 
 ## 选择一个入口
 
-日常使用 Codex 时推荐[从 GitHub 安装插件](codex-plugin.md)。已安装插件时跳过下方源码注册和独立视觉服务注册。开发测试可直接运行仓库的验证脚本。
+日常使用 Codex 时推荐[从 GitHub 安装插件](codex-plugin.md)。已安装插件时跳过下方源码注册和独立视觉服务注册。
 
 ### 直接注册本地源码
 
@@ -16,7 +16,7 @@ $server = (Resolve-Path .\mcp-server\server.py).Path
 codex mcp add solidworks -- $python -X utf8 $server
 ```
 
-首次调用时会询问“是否使用可见操作模式？”，默认使用。支持表单的客户端直接显示，其他客户端由助手转问一次。之后可以说“切换到后台”或“恢复可见模式”。默认搜索入口将下文的工具名放入 `sw_call_tool` 的 `name`，参数放入 `arguments`。详见[会话生命周期、六项审查能力和调用示例](../references/native-review.md)。
+首次调用时会询问“是否使用可见操作模式？”，默认使用。支持表单的客户端直接显示，其他客户端由助手转问一次。之后可以说“切换到后台”或“恢复可见模式”。默认搜索入口将下文的工具名放入 `sw_call_tool` 的 `name`，参数放入 `arguments`。详见[会话生命周期、六项审查能力和调用示例](native-review.md)。
 
 ## 免注册查看
 
@@ -61,9 +61,9 @@ codex mcp add solidworks-vision -- $python -X utf8 $vision
 
 ## 参数化审查与前后对比
 
-在支持 MCP Prompts 的客户端选择 `solidworks_parametric_review`。它与本仓库 Skill 共用[原生建模与验收规范](../references/parametric-modeling.md)。客户端未显示提示词时可直接读取这份文件。提示词需主动选用，工具不会假设已经执行了规范中的每一步。
+在支持 MCP Prompts 的客户端选择 `solidworks_parametric_review`。它与本仓库 Skill 共用[原生建模与验收规范](parametric-modeling.md)。客户端未显示提示词时可直接读取这份文件。提示词需主动选用，工具不会假设已经执行了规范中的每一步。
 
-除窗口列表和截图外，按任务选用下列操作。草图、父子引用、配合和项目对比见[原生审查](../references/native-review.md)。
+除窗口列表和截图外，按任务选用下列操作。草图、父子引用、配合和项目对比见[原生审查](native-review.md)。
 
 | 工具 | 参数与结果 |
 | --- | --- |
@@ -86,10 +86,6 @@ codex mcp add solidworks-vision -- $python -X utf8 $vision --controls
 2. **临时观察**。向 `sw_views` 传 `process_id`、`expected_title`、`names`，例如 `["front","right","isometric","current"]`。一次最多六张，每个 `current` 都从调用前的相机开始。可选 `pitch` 和 `yaw` 为转角（度），`focus` 为准确组件名，`plane` 为文档中真实基准面名称，`offset_mm` 为剖切偏移，`reverse` 反转方向。可传 `scale` 缩图。观察结束后移除本次临时剖视并校验相机。
 
 这些工具会短暂改变 UI，请保持 CAD 空闲。不要在编辑草图、编辑装配内零件、已有剖视或挂起命令时使用。切换文档、CAD 崩溃或进程被强制结束可能影响恢复。超时后先用 `sw_dialogs` 查看弹窗，再确认相机、选择集和剖视状态。
-
-## 验证
-
-安装 pytest 后可运行 `python -m pytest -q tests/test_sw_vision.py tests/test_sw_inspection.py tests/test_review_session.py tests/test_native_review_tools.py`。真机脚本 `tests/solidworks_vision_live.py` 使用已打开的文档。先给出 `--pid` 和 `--title`，需要测试临时相机和点选时加 `--controls` 及实际的 `--point X Y`。可选 `--plane`、`--offset`、`--component`。脚本不创建、重建或保存模型。
 
 ## 边界和排错
 

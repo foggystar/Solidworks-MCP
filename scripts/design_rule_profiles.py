@@ -162,12 +162,12 @@ def load_profile(source: str | Path | Mapping[str, Any]) -> dict[str, Any]:
     return validate_profile(payload)
 
 
-RULE_PACKS_DIR = Path(__file__).resolve().parents[1] / "profiles" / "drc"
+RULE_PACKS_DIR = Path(__file__).resolve().parent / "profiles" / "drc"
 _PACK_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 
 
 def list_rule_packs() -> list[dict[str, Any]]:
-    """@brief 列出内置行业规则包（profiles/drc/*.json）。"""
+    """@brief 列出内置行业规则包（scripts/profiles/drc/*.json）。"""
     packs: list[dict[str, Any]] = []
     if not RULE_PACKS_DIR.is_dir():
         return packs
