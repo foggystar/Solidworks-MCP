@@ -229,9 +229,31 @@ def _apply(sketch, objects, relations):
     return dict(added=added, retained=retained, required_counts=expected, targets=targets, constraint_state=state)
 
 
+def _circle_without_snap(model, item):
+    """Bypass entity/grid snapping for this circle only. Keep line inference and the solver unchanged."""
+    from .sw_connect import get_com_member as read
+    from .sw_part import sketch_circle
+
+    manager = read(model, "SketchManager")
+    prior = read(manager, "AddToDB")
+    if not isinstance(prior, bool):
+        raise RuntimeError("Cannot determine SketchManager.AddToDB")
+    try:
+        if not prior:
+            manager.AddToDB = True
+            if read(manager, "AddToDB") is not True:
+                raise RuntimeError("Cannot enable SketchManager.AddToDB")
+        return sketch_circle(model, *(x / 1000 for x in item.center_mm), item.radius_mm / 1000)
+    finally:
+        if not prior:
+            manager.AddToDB = prior
+            if read(manager, "AddToDB") is not prior:
+                raise RuntimeError("Cannot restore SketchManager.AddToDB, inspect the current sketch")
+
+
 def draw_profile(model, profile):
     from .sw_connect import get_com_member as read
-    from .sw_part import sketch_circle, sketch_line
+    from .sw_part import sketch_line
 
     objects = {}
     for item in profile.entities:
@@ -239,7 +261,7 @@ def draw_profile(model, profile):
         if isinstance(item, Line):
             obj = sketch_line(model, *(x / 1000 for x in (*item.start_mm, *item.end_mm)))
         else:
-            obj = sketch_circle(model, *(x / 1000 for x in item.center_mm), item.radius_mm / 1000)
+            obj = _circle_without_snap(model, item)
         if obj is None:
             raise RuntimeError(f"Cannot create sketch entity {item.id}")
         if item.construction:

@@ -1,4 +1,4 @@
-# 1.4.0 原生草图、特征命名与方程式
+# 1.4.1 原生草图、特征命名与方程式
 
 三项能力共用 `sw_execute_plan`。用 `sw_model_snapshot` 读取已保存零件的 `target`，按[批量计划流程](batch-modeling.md)先预检，核对名称、目标和尺寸，再提交原计划与 `plan_digest`。以下数组填入 `params.steps`。执行不会自动保存。失败后查看 `steps` 和实际特征树，部分写入不会自动回滚。
 
@@ -50,6 +50,25 @@
 
 SolidWorks 2024 SP3.1 实测中，逐项 [Disabled](https://help.solidworks.com/2023/English/api/sldworksapi/SolidWorks.Interop.sldworks~SolidWorks.Interop.sldworks.IEquationMgr~Disabled.html) 有时与 [GetDisabledEquationCount](https://help.solidworks.com/2022/english/api/sldworksapi/SolidWorks.Interop.sldworks~SolidWorks.Interop.sldworks.IEquationMgr~GetDisabledEquationCount.html) 冲突。若总数为零且所有受检长度能独立核对，验收保留 `SW_EQUATION_FLAGS_CONFLICT` 警告，不推断启用状态。无法核实时报告错误。建议通过实际改参和重建验证联动。
 
+### 1.4.1 全局变量审计
+
+`sw_model_snapshot` 的 `report.globals` 返回全部已声明的全局变量。需要判断启用状态时读取 `report.global_states`。例如两个变量都有声明，第二个变量与对应尺寸行被标记禁用，但总禁用数为零时，返回以下状态。
+
+```json
+{
+  "globals": ["凸出量", "壁厚"],
+  "global_states": {
+    "enabled": ["壁厚"],
+    "disabled": [],
+    "conflicting": ["凸出量"],
+    "unknown": []
+  },
+  "unused_globals": null
+}
+```
+
+`enabled` 为启用，`disabled` 为禁用，`conflicting` 为逐项标记与总数冲突，`unknown` 为无法读取逐项标记。存在冲突或标记不可读时，`unused_globals` 为 `null`。警告中的 `flagged` 是从零开始的方程表行号，包含尺寸行。即使 `lengths_verified=true`，冲突变量仍保留原分类。对非零禁用总数的矛盾、标记缺失和无法核验的长度，验收仍报告错误。
+
 ## 创建或补充草图关系
 
 下面的双柱示例有意保留自由度，以便在下一步演示对已有草图添加对称关系。正式建模时优先保留批量拉伸的默认 `fully_define=true`。检查 `sketch_flags`、约束状态和驱动尺寸。
@@ -99,12 +118,52 @@ SolidWorks 2024 SP3.1 实测中，逐项 [Disabled](https://help.solidworks.com/
 
 直线端点用 `.start`、`.end`，圆心用 `.center`。通过 [ISketchRelationManager.AddRelation](https://help.solidworks.com/2020/english/api/sldworksapi/SolidWorks.Interop.sldworks~SolidWorks.Interop.sldworks.ISketchRelationManager~AddRelation.html) 创建原生关系。已自动推断的相同关系记入 `retained`，实际新增的记入 `added`。重建后比对关系类型、实体标识和约束状态。预检能验证引用和部分几何条件，最终是否可解由 SolidWorks 判断。
 
+## 1.4.1 小直径同心圆
+
+下面的套筒外径 5 mm、内径 2.1 mm，两个圆心都在原点，拉伸深度 7 mm。输入使用半径，草图验收读取直径。
+
+```json
+[
+  {
+    "op": "sketch_and_extrude", "alias": "sleeve", "shape": "profile",
+    "feature_name": "套筒", "sketch_name": "环形截面", "depth_mm": 7, "fully_define": true,
+    "profile": {
+      "entities": [
+        {"kind": "circle", "id": "outer", "center_mm": [0, 0], "radius_mm": 2.5},
+        {"kind": "circle", "id": "inner", "center_mm": [0, 0], "radius_mm": 1.05}
+      ],
+      "relations": [{"kind": "concentric", "entities": ["outer", "inner"]}]
+    }
+  }
+]
+```
+
+创建 `profile` 的每个圆时临时使用 [ISketchManager.AddToDB](https://help.solidworks.com/2024/English/api/sldworksapi/SOLIDWORKS.Interop.sldworks~SOLIDWORKS.Interop.sldworks.ISketchManager~AddToDB.html) 避免自动捕捉。在创建下一条线、加关系和求解前恢复原值。需要保持的同心、相切等关系应显式声明。直线保留原来的推断方式。保存重开后实测草图完全定义，包含一个同心关系、两个直径尺寸和零个固定关系。单实体体积为 113.199437 mm³。
+
+### 失败后如何检查
+
+`sketch_and_extrude` 或单项 `solidworks_sketch_and_extrude` 在创建过程中失败时，服务只尝试清理本步新建的草图和拉伸。按 [IFeature.GetID](https://help.solidworks.com/2023/English/api/sldworksapi/SolidWorks.Interop.sldworks~SolidWorks.Interop.sldworks.IFeature~GetID.html) 核对对象、当前配置、特征树末端、子依赖和唯一选择，使用 [DeleteSelection2](https://help.solidworks.com/2024/english/api/sldworksapi/solidworks.interop.sldworks~solidworks.interop.sldworks.imodeldocextension~deleteselection2.html) 逐项删除，禁止级联。已完成的步骤、已有草图、方程式和最终验收不在清理范围内。单项工具显式要求完全定义时，求解失败也会停止。
+
+查看批量返回的 `steps[i].cleanup` 或单项返回的 `cleanup`。原错误保持可见，清理不会保存文件、清除保存标记或自动重试。
+
+| `cleanup.status` | 含义 |
+| --- | --- |
+| `cleaned` | 已移除记录中的对象，重建并核对特征树末端 |
+| `already_absent` | SolidWorks 已自行丢弃空草图 |
+| `skipped` | 无法确认安全删除条件，查看 `reason` 并检查现场 |
+| `incomplete` | 部分移除或重建核验失败，检查 `removed` 和 `reason` |
+
+即使清理成功，更新戳也可能变化。再次提交前读取新快照并重新预检。若客户端已超时，先等清理结束再核对现场。
+
 ## 实机回归
 
 在有 SolidWorks 2024 的 Windows 机器上，关闭其他实例后执行下列命令。脚本仅在独立实例和临时零件上运行。
 
 ```powershell
 .venv\Scripts\python.exe tests/benchmark_com.py --run --only parametric --samples 2
+.venv\Scripts\python.exe tests/benchmark_com.py --run --only profile --samples 2
 ```
 
-两轮实测均通过。每轮分别验证双柱的相等、垂直和圆心对称关系，保存重开后将变量从 4 mm 改为 6 mm，深度从 9 mm 联动到 13 mm。再替换双柱的方程、创建独立的完全定义定位柱并绑定第二个深度。第二次保存重开后，两处深度分别为 14 mm 和 6.5 mm。
+套筒测试每轮保存重开后，再对有实体的零件注入四种失败，验证原有特征 ID、直径、体积、完全定义状态和宿主选项。
+
+参数化测试两轮均通过。每轮分别验证双柱的相等、垂直和圆心对称关系，保存重开后将变量从 4 mm 改为 6 mm，深度从 9 mm 联动到 13 mm。再替换双柱的方程、创建独立的完全定义定位柱并绑定第二个深度。第二次保存重开后，两处深度分别为 14 mm 和 6.5 mm。

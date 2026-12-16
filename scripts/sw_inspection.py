@@ -1,7 +1,7 @@
 """Read native design evidence. No rebuild, document activation or model writes."""
 import re
 
-from .sw_cancellation import OperationStopped
+from .sw_cancellation import OperationStopped, checkpoint
 from .sw_live_preview import get_com_member as read, _same_document
 from .sw_review_tools.native import features, kind as feature_type, optional
 
@@ -24,23 +24,63 @@ def configuration(model):
     return read(read(read(model, "ConfigurationManager"), "ActiveConfiguration"), "Name")
 
 
+def _global_states():
+    return {"enabled": [], "disabled": [], "conflicting": [], "unknown": []}
+
+
 def _parameters(model):
+    """Keep declarations even when SW's per-row flags disagree with its table-wide count."""
     manager = read(model, "GetEquationMgr")
-    equations, variables, drives = [], {}, {}
+    equations, states = [], _global_states()
     for i in range(read(manager, "GetCount")):
+        checkpoint()
         equation = read(manager, "Equation", i)
         if not equation.strip() or equation.lstrip().startswith("'"):
             equations.append(dict(expression=equation, comment=True))
             continue
-        lhs, sep, rhs = equation.partition("=")
+        lhs, sep, _ = equation.partition("=")
         if not sep:
             raise ValueError("无法解析方程式")
-        name = lhs.strip().strip('"')
-        disabled = bool(read(manager, "Disabled", i))
-        is_global = bool(read(manager, "GlobalVariable", i))
-        equations.append(dict(expression=equation, disabled=disabled, is_global=is_global))
-        if not disabled:
-            (variables if is_global else drives)[name] = set(re.findall(r'"([^"]+)"', rhs))
+        flag = optional(manager, "Disabled", i)
+        equations.append(dict(expression=equation, name=lhs.strip().strip('"'),
+                              disabled=None if flag is None else bool(flag),
+                              is_global=bool(read(manager, "GlobalVariable", i))))
+
+    count = optional(manager, "GetDisabledEquationCount")
+    flagged = [i for i, row in enumerate(equations) if row.get("disabled")]
+    unknown = [i for i, row in enumerate(equations) if "disabled" in row and row["disabled"] is None]
+    conflict = count is not None and not len(flagged) <= count <= len(flagged) + len(unknown)
+    warnings = []
+    if conflict or unknown:
+        warnings.append(dict(code="SW_EQUATION_FLAGS_CONFLICT" if conflict else "SW_EQUATION_FLAGS_UNKNOWN",
+                             disabled_count=count, flagged=flagged, unknown=unknown, lengths_verified=False,
+                             message="方程启用状态待确认，未推断未使用的变量。"))
+
+    variables, drives = {}, {}
+    for row in equations:
+        if row.get("comment"):
+            continue
+        disabled = row["disabled"]
+        if disabled is None:
+            state = "unknown"
+        elif conflict and (count != 0 or disabled):
+            # With zero disabled rows, a false flag agrees with both reports.
+            # With a nonzero mismatch there is no reliable way to identify the outliers.
+            state = "conflicting"
+        else:
+            state = "disabled" if disabled else "enabled"
+        row["state"] = state
+        name = row["name"]
+        if row["is_global"]:
+            states[state].append(name)
+        if state == "enabled":
+            rhs = row["expression"].partition("=")[2]
+            (variables if row["is_global"] else drives)[name] = set(re.findall(r'"([^"]+)"', rhs))
+    for names in states.values():
+        names.sort()
+    declared = sorted(name for names in states.values() for name in names)
+    if warnings:
+        return equations, declared, states, None, warnings
     used = set()
     pending = [v for deps in drives.values() for v in deps]
     while pending:
@@ -48,7 +88,7 @@ def _parameters(model):
         if key not in used and key in variables:
             used.add(key)
             pending.extend(variables[key])
-    return equations, sorted(variables), sorted(variables.keys() - used)
+    return equations, declared, states, sorted(variables.keys() - used), warnings
 
 
 def audit_model(model, tree, health, visit=None):
@@ -77,21 +117,18 @@ def audit_model(model, tree, health, visit=None):
             except Exception as exc:
                 errors.append(f"sketch {name}: {str(exc)[:120]}")
             sketches.append(dict(name=name, state=status, fix_count=fixes))
-    equations, variables, unused, equation_warnings = [], [], [], []
+    equations, variables, states, unused, equation_warnings = [], [], _global_states(), None, []
     try:
-        equations, variables, unused = _parameters(model)
-        disabled_count = optional(read(model, "GetEquationMgr"), "GetDisabledEquationCount")
-        if disabled_count is not None and disabled_count != sum(bool(e.get("disabled")) for e in equations):
-            # SW 2024 can flag an active dimension equation as disabled even after
-            # re-opening a part. Keep both sources visible and never infer its state.
-            if disabled_count == 0:
+        equations, variables, states, unused, equation_warnings = _parameters(model)
+        if equation_warnings:
+            warning = equation_warnings[0]
+            if warning["disabled_count"] == 0 and not warning["unknown"]:
                 from .sw_equations import confirm_lengths
                 confirm_lengths(model)
-                equation_warnings.append(dict(code="SW_EQUATION_FLAGS_CONFLICT", disabled_count=disabled_count,
-                    flagged=[i for i, eq in enumerate(equations) if eq.get("disabled")],
-                    message="禁用标记与总数冲突，启用状态待确认。已核对表达式、方程求值与实际尺寸。"))
+                warning.update(lengths_verified=True,
+                               message="禁用标记与总数冲突，启用状态待确认。已核对表达式、方程求值与实际尺寸。")
             else:
-                errors.append("equations: 禁用标记与总数冲突，变量启用与引用关系待确认")
+                errors.append("equations: 无法确认方程禁用状态，变量引用关系待确认")
     except OperationStopped:
         raise
     except Exception as exc:
@@ -112,7 +149,7 @@ def audit_model(model, tree, health, visit=None):
     return dict(title=read(model, "GetTitle"), unit_system=units, units=actual, needs_rebuild=rebuild,
                 status="incomplete" if errors else "review" if review else "checks_passed",
                 feature_count=len(features), feature_issues=issues, default_names=defaults,
-                sketches=sketches, equations=equations, globals=variables, unused_globals=unused if not equation_warnings else None,
+                sketches=sketches, equations=equations, globals=variables, global_states=states, unused_globals=unused,
                 equation_warnings=equation_warnings,
                 errors=errors, delivery_verified=False, pending_checks=pending,
                 features=[dict(name=n, type=t, health=h) for (n, t), h in features.items()])

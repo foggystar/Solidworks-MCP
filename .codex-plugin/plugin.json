@@ -1,6 +1,6 @@
 {
   "name": "solidworks",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "在已有的 SolidWorks 窗口建模、查看特征与审查装配。需要 Windows、SolidWorks 和 uv。",
   "license": "MIT",
   "homepage": "https://github.com/foggystar/Solidworks-MCP",

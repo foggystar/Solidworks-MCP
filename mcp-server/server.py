@@ -1484,6 +1484,9 @@ def _tool_error(exc: Exception, response_format: ResponseFormat = ResponseFormat
             "components are resolved, and file paths are absolute Windows paths."
         ),
     }
+    if isinstance(getattr(exc, "cleanup", None), dict):
+        payload.update(cleanup=exc.cleanup, changes_possible=True, retryable=False,
+                       suggestion="检查清理结果和文档状态，不要自动重放写入。")
     code = getattr(exc, "code", None)
     if code:
         payload["error_code"] = str(code)
@@ -2530,13 +2533,34 @@ def solidworks_sketch_and_extrude(params: SolidWorksSketchOnPlaneInput) -> str:
     from it, so the sketch object reference is never lost between calls.
     """
 
-    def op(_, model):
-        return _sketch_and_extrude(model, params)
+    def op(sw, model):
+        from scripts.sw_camera import check_active
+        from scripts.sw_inspection import configuration
+        from scripts.sw_step_cleanup import PendingExtrusion
+
+        config = configuration(model)
+        path = get_com_member(model, "GetPathName")
+
+        def guard():
+            check_active(sw, model)
+            if configuration(model) != config or get_com_member(model, "GetPathName") != path:
+                raise RuntimeError("Active part or configuration changed")
+
+        pending = PendingExtrusion(model, guard)
+        try:
+            result = _sketch_and_extrude(model, params, pending)
+        except Exception as exc:
+            if pending.before is not None:
+                exc.cleanup = pending.cleanup()
+            raise
+        if result["status"] == "error":
+            result.update(cleanup=pending.cleanup(), changes_possible=True, retryable=False)
+        return result
 
     return _run_active(op, params.response_format, _active_part_required)
 
 
-def _sketch_and_extrude(model, params, *, require_definition=False):
+def _sketch_and_extrude(model, params, pending):
     if params.shape == "circle" and params.radius_mm is None:
         raise ValueError("shape='circle' requires radius_mm.")
     if params.shape == "rectangle" and (params.width_mm is None or params.height_mm is None):
@@ -2550,7 +2574,9 @@ def _sketch_and_extrude(model, params, *, require_definition=False):
 
     sw_profile.reserve_names(model, params, set())
     relation_evidence = None
+    pending.begin()
     with sketch(model, params.plane_name) as sketch_ref:
+        pending.track_sketch(sketch_ref)
         if params.shape == "profile":
             relation_evidence = sw_profile.draw_profile(model, params.profile)
         elif params.shape == "circle":
@@ -2570,13 +2596,10 @@ def _sketch_and_extrude(model, params, *, require_definition=False):
         sketch_quality = None
         if params.fully_define:
             from scripts.sw_sketch_quality import fully_define_sketch
-            try:
-                sketch_quality = fully_define_sketch(model)
-            except Exception as error:
-                if require_definition:
-                    raise
-                sketch_quality = {"status": "error", "error": str(error)}
+            sketch_quality = fully_define_sketch(model)
 
+    pending.guard()
+    checkpoint()
     if params.midplane and params.cut:
         feature = extrude_cut_midplane(model, sketch_ref, mm(params.depth_mm))
     elif params.midplane:
@@ -2599,6 +2622,9 @@ def _sketch_and_extrude(model, params, *, require_definition=False):
             ),
         }
 
+    pending.track_extrusion(feature)
+    pending.guard()
+    checkpoint()
     sketch_name = sw_profile.name_sketch(model, sketch_ref, params.sketch_name)
     feature_name = sw_profile.rename(feature, params.feature_name)
     if params.feature_name or params.sketch_name or relation_evidence:
@@ -2610,6 +2636,8 @@ def _sketch_and_extrude(model, params, *, require_definition=False):
             from scripts.sw_sketch_quality import inspect_sketch
             named = get_com_member(model, "FeatureByName", sketch_name)
             sketch_quality = inspect_sketch(get_com_member(named, "GetSpecificFeature2"))
+    if params.fully_define and (not sketch_quality or sketch_quality.get("status") != "pass"):
+        raise RuntimeError("Sketch did not fully define")
     return {
         "status": "ok",
         "shape": params.shape,
@@ -4148,8 +4176,8 @@ class PlanInput(batch.Batch):
 
 
 async def _plan(params):
-    def extrude(model, step):
-        return _sketch_and_extrude(model, step, require_definition=step.fully_define)
+    def extrude(model, step, pending):
+        return _sketch_and_extrude(model, step, pending)
 
     return await _run_geometry(lambda: batch.run(params, extrude, _pattern, _set_component_fixed),
                                params, ResponseFormat.JSON)
@@ -4157,7 +4185,7 @@ async def _plan(params):
 
 @mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
 def sw_model_snapshot(params: batch.Snapshot) -> str:
-    """一次读取活动文档、配置、版本戳、特征、草图、尺寸、质量和包围盒。返回批处理所需 target。"""
+    """读取活动文档、配置、版本戳、特征、草图、尺寸、质量和包围盒。globals 列出全部全局变量，global_states 区分启用、禁用、冲突和未知。返回批处理所需 target。"""
     return _run_locked(lambda: batch.snapshot(params), ResponseFormat.JSON)
 
 

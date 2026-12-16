@@ -25,7 +25,7 @@ def main():
     parser.add_argument("--samples", type=int, choices=range(1, 11), default=3)
     parser.add_argument("--year", type=int, default=2024)
     parser.add_argument("--assembly-case", type=Path, help="Optional local JSON with placements, checks and geometry_scope")
-    parser.add_argument("--only", choices=("part", "assembly", "parametric"))
+    parser.add_argument("--only", choices=("part", "assembly", "parametric", "profile"))
     args = parser.parse_args()
     source = args.source.resolve(strict=True)
     sys.path[:0] = [str(source / "mcp-server"), str(source)]
@@ -113,20 +113,94 @@ def main():
                 and abs(report["volume_mm3"] - volume) < .001, snap)
         evidence.append(dict(bodies=3, dimensions=[values[n] for n in dims], volume_mm3=mass["volume_mm3"]))
 
-    async def parametric():
-        """Use an intentionally open sketch for the edit case and a fully defined one for depth lookup."""
+    def reopen():
+        nonlocal model
         from scripts.sw_connect import open_document
+
+        target()
+        require(save_document(model, str(path)), "Cannot save test part")
+        read(sw, "CloseDoc", read(model, "GetTitle"))
+        check_owner()
+        require(read(sw, "GetDocumentCount") == 0, "Unexpected open document")
+        model = open_document(sw, str(path), silent=True, raise_on_error=True)
+        target()
+
+    async def profile():
+        """Small concentric sleeve and controlled failures on a part with existing geometry."""
+        from scripts import sw_part, sw_profile, sw_sketch_quality
+        from scripts.sw_com import command_batch
+        from scripts.sw_edit import iter_features
         from scripts.sw_review_tools.native import find_feature, sketch_info
 
-        def reopen():
-            nonlocal model
-            target()
-            require(save_document(model, str(path)), "Cannot save test part")
-            read(sw, "CloseDoc", read(model, "GetTitle"))
-            check_owner()
-            require(read(sw, "GetDocumentCount") == 0, "Unexpected open document")
-            model = open_document(sw, str(path), silent=True, raise_on_error=True)
-            target()
+        def ring(x, alias):
+            return dict(op="sketch_and_extrude", alias=alias, shape="profile", depth_mm=7,
+                        sketch_name=alias + "截面", feature_name=alias + "套筒",
+                        profile=dict(entities=[dict(kind="circle", id="outer", center_mm=[x, 0], radius_mm=2.5),
+                                               dict(kind="circle", id="inner", center_mm=[x, 0], radius_mm=1.05)],
+                                     relations=[dict(kind="concentric", entities=["outer", "inner"])]))
+
+        def tree():
+            with command_batch(sw):
+                return [(read(f, "GetID"), read(f, "Name")) for f in iter_features(model)]
+
+        def flags():
+            require(read(model, "GetActiveSketch2") is None, "Left in sketch mode")
+            require(read(model.SketchManager, "AddToDB") is prior, "AddToDB not restored")
+
+        prior = read(model.SketchManager, "AddToDB")
+        volume = math.pi * (2.5 ** 2 - 1.05 ** 2) * 7
+        checks = dict(body_count=1, volume_mm3=volume, volume_tolerance_mm3=1e-5, fully_defined=True)
+        await plan("sleeve", server.sw_execute_plan, server.PlanInput, steps=[ring(0, "base")], checks=checks)
+        flags()
+        reopen()
+        info = sketch_info(find_feature(model, "base截面"))
+        require(info["state"] == "fully" and info["fix_count"] == 0, info)
+        require(info["relations"].get("concentric") == 1 and info["relations"].get("diameter") == 2, info)
+        require(sorted(d["value"] for d in info["dimensions"]) == [2.1, 5], info)
+        before = tree()
+        original = sw_part.sketch_circle
+
+        def reject_inner(doc, x, y, radius):
+            require(read(doc.SketchManager, "AddToDB") is True, "Circle snapping active")
+            return original(doc, x, y, radius) if radius > .002 else None
+
+        async def failure(module, name, expected, **fault):
+            req = dict(target=target(), steps=[ring(15, "next")])
+            ready = json.loads(await server.sw_execute_plan(server.PlanInput(**req)))
+            require(ready["status"] == "ready", ready)
+            with patch.object(module, name, **fault):
+                result = json.loads(await server.sw_execute_plan(server.PlanInput(
+                    **req, dry_run=False, plan_digest=ready["plan_digest"])))
+            require(result["status"] == "error" and not result["retryable"], result)
+            cleanup = result["steps"][0]["cleanup"]
+            require(cleanup["status"] == "cleaned" and len(cleanup["removed"]) == expected, cleanup)
+            flags()
+            require(tree() == before, "Existing feature tree changed during cleanup")
+            print(name, result["message"], cleanup, flush=True)
+
+        await failure(sw_part, "sketch_circle", 1, side_effect=reject_inner)
+        await failure(server, "extrude_boss", 1, return_value=None)
+        await failure(sw_profile, "rename", 2, side_effect=RuntimeError("Test naming failure"))
+        # Single-tool calls must also fail if requested full definition was rejected.
+        target()
+        single = ring(15, "other")
+        single.pop("op")
+        single.pop("alias")
+        with patch.object(sw_sketch_quality, "fully_define_sketch", side_effect=RuntimeError("Test constraint failure")):
+            failed = json.loads(server.solidworks_sketch_and_extrude(
+                server.SolidWorksSketchOnPlaneInput(**single, fully_define=True)))
+        require(failed["status"] == "error" and failed["cleanup"]["status"] == "cleaned", failed)
+        flags()
+        require(tree() == before, "Incomplete sketch left by single-tool call")
+        verify = await measure("sleeve_verify", server.sw_verify_geometry, batch.Verification(
+            target=target(), checks=checks))
+        require(verify["status"] == "pass", verify)
+        evidence.append(dict(cleanup_cases=4, diameters_mm=[2.1, 5], fully_defined=True,
+                             volume_mm3=verify["verification"]["volume_mm3"]))
+
+    async def parametric():
+        """Use an intentionally open sketch for the edit case and a fully defined one for depth lookup."""
+        from scripts.sw_review_tools.native import find_feature, sketch_info
 
         async def execute(label, *steps):
             return await plan(label, server.sw_execute_plan, server.PlanInput, steps=list(steps))
@@ -150,6 +224,17 @@ def main():
         symmetric = dict(kind="symmetric", entities=[names["a"] + ".center", names["b"] + ".center", names["guide"]])
         await execute("existing", dict(op="sketch_relations", sketch_name="双柱截面", relations=[symmetric]))
         reopen()
+        snapshot = await measure("equation_snapshot", server.sw_model_snapshot, batch.Snapshot(process_id=pid))
+        report = snapshot["report"]
+        states = report["global_states"]
+        require(set(report["globals"]) == {"壁厚", "凸出量"}, report)
+        require(sorted(name for group in states.values() for name in group) == report["globals"], states)
+        if report["equation_warnings"]:
+            warning = report["equation_warnings"][0]
+            require(warning["lengths_verified"] and report["unused_globals"] is None, report)
+            if warning["flagged"] == [1, 2]:
+                require(states["enabled"] == ["壁厚"] and states["conflicting"] == ["凸出量"], states)
+        print("globals", report["globals"], states, report["equation_warnings"], flush=True)
         info = sketch_info(find_feature(model, "双柱截面"))
         require(all(info["relations"].get(k) == 1 for k in ("equal_length", "symmetric", "vertical")), info)
         check_mm("D1@双柱主体", 9)
@@ -217,7 +302,9 @@ def main():
     async def run():
         nonlocal model, path
         scenarios = [("part", part, ".SLDPRT")]
-        if args.only == "parametric":
+        if args.only == "profile":
+            scenarios = [("part", profile, ".SLDPRT")]
+        elif args.only == "parametric":
             scenarios = [("part", parametric, ".SLDPRT")]
         elif case and args.only != "part":
             if args.only == "assembly":

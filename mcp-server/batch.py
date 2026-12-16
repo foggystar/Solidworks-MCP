@@ -178,7 +178,8 @@ def verify(model, checks, requested=None, geometry_scope=None, *, sw=None):
         result["dimensions"].append(dict(**d.model_dump(), actual_mm=actual, passed=ok))
         passed &= ok
     if report.get("equation_warnings"):
-        result["equation_warnings"] = report["equation_warnings"]
+        result.update(equation_warnings=report["equation_warnings"], globals=report["globals"],
+                      global_states=report["global_states"])
     if checks.body_count is not None:
         actual = len(read(model, "GetBodies2", 0, False) or ())
         result["body_count"] = actual
@@ -354,6 +355,7 @@ def _run_bound(params, extrude, pattern, fix, sw, model, identity):
     clean_selection = any(s.op != "update_dimension" for s in steps)
     outcome = dict(plan_digest=digest, steps=done, save_requested=False, retryable=False)
     stage = "execution"
+    pending = None
 
     def rebuild():
         guard()
@@ -389,7 +391,9 @@ def _run_bound(params, extrude, pattern, fix, sw, model, identity):
                         step = step.model_copy(update={"feature_name": aliases[seed[1:]]})
                     data = pattern(model, step)
                 else:
-                    data = extrude(model, step)
+                    from scripts.sw_step_cleanup import PendingExtrusion
+                    pending = PendingExtrusion(model, guard)
+                    data = extrude(model, step, pending)
                 row["result"] = data
                 if data["status"] != "ok" or not data.get("feature_name"):
                     raise RuntimeError("Feature creation failed")
@@ -400,6 +404,7 @@ def _run_bound(params, extrude, pattern, fix, sw, model, identity):
             if i+1 == len(steps) or step.op != "update_dimension" or steps[i+1].op != "update_dimension":
                 rebuild()
             row.update(status="applied", elapsed_ms=round((monotonic()-started)*1000))
+            pending = None
         stage = "verification"
         stamp = read(model, "GetUpdateStamp")
         for step, row in zip(steps, done):
@@ -440,6 +445,11 @@ def _run_bound(params, extrude, pattern, fix, sw, model, identity):
             outcome["error_code"] = exc.code
         if done and done[-1]["status"] == "started":
             done[-1]["status"] = "uncertain"
+            if pending is not None:
+                cleanup = pending.cleanup()
+                done[-1]["cleanup"] = cleanup
+                if cleanup["status"] in {"cleaned", "already_absent"}:
+                    done[-1]["status"] = "cleaned"
         outcome.update(status="error", stage=stage, message=str(exc), changes_possible=bool(done),
                        skipped=list(range(len(done), len(steps))), recovery="Inspect the actual document before retrying")
     finally:

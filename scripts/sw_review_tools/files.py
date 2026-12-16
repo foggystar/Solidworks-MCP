@@ -235,7 +235,9 @@ def summary(report):
                 status=report["status"], needs_rebuild=report["needs_rebuild"],
                 feature_count=report["feature_count"], issues=report["feature_issues"],
                 sketch_count=len(sketches), sketch_flags=[s for s in sketches if s["state"] != "fully" or s["fix_count"]],
-                globals=report["globals"], errors=report["errors"], equation_warnings=report.get("equation_warnings", []),
+                globals=report["globals"], global_states=report.get("global_states", {}),
+                unused_globals=report.get("unused_globals"), errors=report["errors"],
+                equation_warnings=report.get("equation_warnings", []),
                 component_count=len(report.get("components", [])), **report.get("requested", {}))
 
 
