@@ -550,17 +550,18 @@ def clear_selection_for_preview(model):
     get_com_member(model, "GraphicsRedraw2")
 
 
-def activate_model_for_preview(model):
+def activate_model_for_preview(model, sw=None):
     """激活待审查文档，避免 SaveBMP 截到 SolidWorks 当前活动的其他零件/子装配。"""
     if model is None:
         return False
     title = get_com_member(model, "GetTitle")
     if not title:
         return False
-    try:
-        sw = _win32com.GetActiveObject("SldWorks.Application")
-    except Exception:
-        return False
+    if sw is None:
+        try:
+            sw = _win32com.GetActiveObject("SldWorks.Application")
+        except Exception:
+            return False
     errors = VARIANT(pythoncom.VT_BYREF | pythoncom.VT_I4, 0)
     try:
         active = sw.ActivateDoc3(title, False, 0, errors)
@@ -588,7 +589,7 @@ def set_standard_view(model, view_name="isometric"):
     zoom_to_fit(model)
 
 
-def save_preview(model, output_path, view_name="isometric", width=1600, height=1000):
+def save_preview(model, output_path, view_name="isometric", width=1600, height=1000, *, sw=None):
     """
     导出当前模型预览图。
 
@@ -606,7 +607,7 @@ def save_preview(model, output_path, view_name="isometric", width=1600, height=1
     if output_path.suffix.lower() != ".bmp":
         output_path = output_path.with_suffix(".bmp")
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    activate_model_for_preview(model)
+    activate_model_for_preview(model, sw)
     clear_selection_for_preview(model)
     set_standard_view(model, view_name)
     clear_selection_for_preview(model)
@@ -616,7 +617,7 @@ def save_preview(model, output_path, view_name="isometric", width=1600, height=1
     return str(output_path)
 
 
-def save_review_previews(model, output_dir, basename="review", views=None):
+def save_review_previews(model, output_dir, basename="review", views=None, *, sw=None):
     """
     导出多视角预览图。
 
@@ -632,7 +633,7 @@ def save_review_previews(model, output_dir, basename="review", views=None):
     views = views or ("isometric", "front", "top", "right")
     output_dir = _expand_path(output_dir)
     return [
-        save_preview(model, output_dir / f"{basename}_{view}.bmp", view)
+        save_preview(model, output_dir / f"{basename}_{view}.bmp", view, sw=sw)
         for view in views
     ]
 
@@ -900,7 +901,7 @@ def collect_geometry_measurements(model):
     return measurements
 
 
-def build_review_report(model, output_dir, basename="review", views=None, expected_outputs=None):
+def build_review_report(model, output_dir, basename="review", views=None, expected_outputs=None, *, sw=None):
     """
     生成结构化审查报告数据。
 
@@ -921,7 +922,7 @@ def build_review_report(model, output_dir, basename="review", views=None, expect
     zoom_to_fit(model)
 
     views = views or ("isometric", "front", "top", "right")
-    preview_paths = save_review_previews(model, output_dir, basename=basename, views=views)
+    preview_paths = save_review_previews(model, output_dir, basename=basename, views=views, sw=sw)
     previews = [inspect_bmp_preview(path) for path in preview_paths]
     expected = [_file_info(path) for path in (expected_outputs or [])]
     summary = collect_model_summary(model)
@@ -1220,7 +1221,7 @@ def write_markdown_summary(report, output_path):
     return str(output_path)
 
 
-def run_review(model, output_dir, basename="review", views=None, expected_outputs=None):
+def run_review(model, output_dir, basename="review", views=None, expected_outputs=None, *, sw=None):
     """
     一站式运行自审查并写入 `review_report.json`。
 
@@ -1230,6 +1231,7 @@ def run_review(model, output_dir, basename="review", views=None, expected_output
     output_dir = _expand_path(output_dir)
     report = build_review_report(
         model,
+        sw=sw,
         output_dir=output_dir,
         basename=basename,
         views=views,

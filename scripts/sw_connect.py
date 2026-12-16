@@ -4,6 +4,7 @@ SolidWorks 连接工具
 """
 import glob
 import os
+import subprocess
 import tempfile
 import time
 from pathlib import Path
@@ -19,9 +20,9 @@ except ImportError:
 
 pythoncom, win32com_client, VARIANT = import_com_dependencies()
 try:
-    from .sw_process import solidworks_processes
+    from .sw_process import process_created, process_image, solidworks_processes
 except ImportError:
-    from sw_process import solidworks_processes
+    from sw_process import process_created, process_image, solidworks_processes
 
 
 DOC_TYPE_MAP = {
@@ -276,131 +277,178 @@ def _attach_existing_with_pid_check(before, requested_version):
     return candidate
 
 
-def attach_existing_by_pid(pid, *, passive=False):
-    """PID moniker missing. Never enter the normal new-instance launch path."""
-    with _LaunchGuard():
-        before = solidworks_processes()
-        year = (before or {}).get(pid)
-        if year is None:
-            raise SolidWorksConnectionError("SW_FALLBACK_IDENTITY_UNKNOWN", "attach",
-                                            f"无法确认目标 PID {pid} 的运行状态或版本")
+def _pid_object(pid):
+    table = pythoncom.GetRunningObjectTable()
+    context = pythoncom.CreateBindCtx(0)
+    for entry in table:
         try:
-            app = win32com_client.GetActiveObject(_prog_id_for_version(year))
-        except pythoncom.com_error as exc:
-            if exc.hresult != -2147221021:  # MK_E_UNAVAILABLE
+            name = entry.GetDisplayName(context, None)
+        except pythoncom.com_error:
+            continue
+        if name in (f"SolidWorks_PID_{pid}", f"!SolidWorks_PID_{pid}"):
+            return win32com_client.Dispatch(table.GetObject(entry).QueryInterface(pythoncom.IID_IDispatch))
+    return None
+
+
+def _resolve_existing(before, pid, allow_dispatch):
+    year = (before or {}).get(pid)
+    if year is None:
+        raise SolidWorksConnectionError("SW_FALLBACK_IDENTITY_UNKNOWN", "attach",
+                                        f"无法确认目标 PID {pid} 的运行状态或版本")
+    app = _pid_object(pid)
+    method = "pid_rot"
+    if app is None:
+        for progid in (_prog_id_for_version(year), _prog_id_for_version(None)):
+            try:
+                app = win32com_client.GetActiveObject(progid)
+                method = "active_object"
+                break
+            except pythoncom.com_error as exc:
+                if exc.hresult != -2147221021:  # MK_E_UNAVAILABLE only
+                    raise
+        if app is None:
+            if allow_dispatch:
+                return _attach_existing_with_pid_check(before, year), "guarded_dispatch"
+            raise SolidWorksConnectionError(
+                "SW_INSTANCE_NOT_READY", "attach",
+                f"ROT 和活动对象均未找到 PID {pid}。请检查桌面会话与权限，"
+                "或用 solidworks_connect(mode=auto, process_id=目标PID) 尝试受控回退。")
+    if int(get_com_member(app, "GetProcessID")) != pid or get_sw_version(app)["year"] != year:
+        raise SolidWorksConnectionError("SW_ACTIVE_OBJECT_MISMATCH", "attach",
+                                        "活动对象与目标 PID 或版本不符，已停止操作")
+    return app, method
+
+
+def attach_existing_by_pid(pid, *, passive=False):
+    """Unbound legacy readers only allow constructor fallback with explicit opt-in."""
+    with _LaunchGuard():
+        allow = not passive and os.environ.get("SW_ATTACH_EXISTING_DISPATCH") == "1"
+        return _resolve_existing(solidworks_processes(), pid, allow)[0]
+
+
+def select_process(before, mode, version=None, process_id=None):
+    """None means a new activation is allowed. Never guess across existing instances."""
+    if mode not in ("auto", "existing", "isolated"):
+        raise ValueError("Invalid connection mode")
+    if before is None:
+        raise SolidWorksConnectionError("SW_PROCESS_STATE_UNAVAILABLE", "attach", "无法读取 CAD 进程清单")
+    if mode == "isolated":
+        if process_id is not None:
+            raise ValueError("isolated 不能指定既有 PID")
+        return None
+    if process_id is not None:
+        if before.get(process_id) is None:
+            raise SolidWorksConnectionError("SW_PID_UNAVAILABLE", "attach", f"目标 PID {process_id} 不可用")
+        if version is not None and before[process_id] != version:
+            raise SolidWorksConnectionError("SW_VERSION_MISMATCH", "attach", "目标 PID 与指定版本不符")
+        return process_id
+    if None in before.values():
+        raise SolidWorksConnectionError("SW_FALLBACK_IDENTITY_UNKNOWN", "attach", "存在版本未知的进程，请指定可核验 PID")
+    matches = [pid for pid, year in before.items() if version is None or year == version]
+    if len(matches) > 1:
+        raise SolidWorksConnectionError("SW_AMBIGUOUS_INSTANCE", "attach",
+                                        f"存在多个匹配实例 {matches}，用 sw_windows 核对后指定 process_id")
+    if not matches and mode == "existing":
+        raise SolidWorksConnectionError("SW_NO_INSTANCE", "attach", "没有匹配的正在运行的 SolidWorks 实例")
+    return matches[0] if matches else None
+
+
+def creation_time(pid):
+    try:
+        return process_created(pid)
+    except OSError as exc:
+        raise SolidWorksConnectionError("SW_PID_UNAVAILABLE", "verify",
+                                        f"无法验证进程 {pid} 的创建时间，请重新选择实例") from exc
+
+
+def _launch_by_image(before, old_pid, year, wait_seconds, visible):
+    """An isolated activation returned an old process. Start its exact installed binary once."""
+    if before.get(old_pid) != year or solidworks_processes() != before:
+        raise SolidWorksConnectionError("SW_LAUNCH_AMBIGUOUS", "launch", "实例清单发生变化，停止二次启动")
+    image = Path(process_image(old_pid)).resolve(strict=True)
+    if image.name.lower() != "sldworks.exe" or not image.is_file() or str(image).startswith("\\\\"):
+        raise SolidWorksConnectionError("SW_INVALID_IMAGE", "launch", "无法核对本机 SolidWorks 可执行文件")
+    startup = subprocess.STARTUPINFO()
+    if not visible:
+        startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startup.wShowWindow = subprocess.SW_HIDE
+    process = subprocess.Popen([str(image)], cwd=image.parent, startupinfo=startup,
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    started = creation_time(process.pid)
+    deadline = time.monotonic() + wait_seconds
+    while True:
+        if process.poll() is not None or creation_time(process.pid) != started:
+            raise SolidWorksConnectionError("SW_ISOLATED_EXITED", "attach", f"新进程 {process.pid} 已退出")
+        try:
+            app, _ = _resolve_existing({process.pid: year}, process.pid, allow_dispatch=False)
+            return app, process.pid, started
+        except SolidWorksConnectionError as exc:
+            if exc.code not in {"SW_ACTIVE_OBJECT_MISMATCH", "SW_INSTANCE_NOT_READY"}:
                 raise
-            if passive or os.environ.get("SW_ATTACH_EXISTING_DISPATCH") != "1":
-                raise SolidWorksConnectionError(
-                    "SW_INSTANCE_NOT_READY", "attach",
-                    f"ROT 未找到 SolidWorks_PID_{pid}，且 {year} 活动对象不可用。"
-                    "请核对桌面会话与权限；已阻止可能启动新实例的 Dispatch 回退。"
-                ) from exc
-            return _attach_existing_with_pid_check(before, year)
-        if int(get_com_member(app, "GetProcessID")) != pid or get_sw_version(app)["year"] != year:
-            raise SolidWorksConnectionError("SW_ACTIVE_OBJECT_MISMATCH", "attach",
-                                            "活动对象与目标 PID 或版本不符，已停止操作")
-        return app
+        if time.monotonic() >= deadline:
+            raise SolidWorksConnectionError("SW_ISOLATED_TIMEOUT", "attach",
+                f"新 PID {process.pid} 尚未提供可核验的 COM 对象，请检查窗口并按该 PID 重连，不要重复启动")
+        time.sleep(.25)
 
 
-def connect_solidworks(version=None, wait_seconds=5, visible=True, return_metadata=False):
-    """
-    连接到 SolidWorks 实例。
+def connect_solidworks(version=None, wait_seconds=5, visible=True, return_metadata=False, *,
+                       mode="auto", process_id=None, allow_dispatch=None):
+    """Select a verified existing process, or create and verify a distinct local COM server.
 
-    参数:
-        version: SolidWorks 版本年份（如 2024），None 则自动检测
-        wait_seconds: 启动新实例后等待秒数
-        visible: 启动新实例后是否显示窗口
-
-    返回:
-        (sw, model) 元组，model 可能为 None（无打开的文档时）
-
-    SW_ATTACH_EXISTING_DISPATCH=1 允许 ROT 不可用时尝试经 PID/版本核对的附着；
-    默认禁用，因为构造器在部分环境可能启动新实例。
+    Explicit MCP auto connections opt into the guarded fallback. Non-interactive legacy calls
+    retain the environment setting. Existing never activates by ProgID, even with opt-in.
     """
     ensure_solidworks_installed()
+    version = int(version) if version is not None else None
     prog_id = _prog_id_for_version(version)
-    sw = None
-    launched_here = False
-    dispatched = False
+    if allow_dispatch is None:
+        allow_dispatch = os.environ.get("SW_ATTACH_EXISTING_DISPATCH") == "1"
 
-    # 启动和附着共享同一把互斥锁，避免多个 worker 同时拉起实例。
     with _LaunchGuard():
         before = solidworks_processes()
-        try:
-            sw = win32com_client.GetActiveObject(prog_id)
-            print(f"已连接到运行中的 SolidWorks 实例（ProgID: {prog_id}）")
-        except Exception as attach_error:
+        pid = select_process(before, mode, version, process_id)
+        launched = pid is None
+        if launched:
+            # DispatchEx skips pywin32's initial GetActiveObject. A COM class factory
+            # can still return an existing process, so validate before touching its UI.
             try:
-                if before is None:
-                    raise SolidWorksConnectionError("SW_PROCESS_STATE_UNAVAILABLE", "attach", "无法读取 CAD 进程状态，已阻止不确定的启动")
-                if before and (version is None or any(year is None or year == int(version) for year in before.values())):
-                    # ROT 尚未注册时等待已有实例，禁止重复 Dispatch 启动同版本。
-                    deadline = time.monotonic() + max(.1, float(wait_seconds))
-                    while time.monotonic() < deadline:
-                        try:
-                            sw = win32com_client.GetActiveObject(prog_id)
-                            break
-                        except Exception:
-                            time.sleep(.1)
-                    if sw is None:
-                        if os.environ.get("SW_ATTACH_EXISTING_DISPATCH") == "1":
-                            sw = _attach_existing_with_pid_check(before, version)
-                        else:
-                            raise SolidWorksConnectionError("SW_INSTANCE_NOT_READY", "attach", "已有实例尚不可连接，已阻止重复启动")
-                if sw is None:
-                    sw = win32com_client.Dispatch(prog_id)
-                    dispatched = True
-                    try:
-                        pid = int(get_com_member(sw, "GetProcessID"))
-                        launched_here = before is not None and pid > 0 and pid not in before
-                    except Exception:
-                        launched_here = False
-                # visible 只适用于本轮新启动的实例，附着不得改变用户窗口。
-                if launched_here:
-                    try:
-                        sw.Visible = visible
-                    except Exception:
-                        pass
-                print(f"已连接 SolidWorks（ProgID: {prog_id}）")
-                _wait_until_ready(sw, wait_seconds)
-            except SolidWorksConnectionError:
-                close_owned_solidworks(sw, launched_here)
-                raise
-            except Exception as launch_error:
-                close_owned_solidworks(sw, launched_here)
-                raise SolidWorksConnectionError(
-                    "SW_LAUNCH_FAILED", "launch", f"无法启动 {prog_id}: {launch_error}; attach={attach_error}"
-                ) from launch_error
-
-        _wait_until_ready(sw, wait_seconds)
-        if dispatched and before is not None:
+                sw = win32com_client.DispatchEx(prog_id, clsctx=pythoncom.CLSCTX_LOCAL_SERVER)
+            except Exception as exc:
+                raise SolidWorksConnectionError("SW_LAUNCH_FAILED", "launch", f"无法启动 {prog_id}: {exc}") from exc
+            _wait_until_ready(sw, wait_seconds)
             pid = int(get_com_member(sw, "GetProcessID"))
-            launched_here = pid > 0 and pid not in before
+            if pid in before and mode == "isolated" and wait_seconds > 0:
+                year = get_sw_version(sw)["year"]
+                if version is not None and version != year:
+                    raise SolidWorksConnectionError("SW_VERSION_MISMATCH", "launch", "启动目标版本不符")
+                sw, pid, started = _launch_by_image(before, pid, year, wait_seconds, visible)
+                method = "process_pid"
+            elif pid <= 0 or pid in before:
+                raise SolidWorksConnectionError("SW_NEW_PROCESS_REQUIRED", "verify",
+                                                 f"COM 返回已有或无效 PID {pid}，未取得独立实例，未更改或关闭窗口")
+            else:
+                started = creation_time(pid)
+                method = "dispatch_ex"
+        else:
+            started = creation_time(pid)
+            sw, method = _resolve_existing(before, pid, mode == "auto" and allow_dispatch)
+
         actual = get_sw_version(sw)
-        if version is not None and actual["year"] != int(version):
-            close_owned_solidworks(sw, launched_here)
-            raise SolidWorksConnectionError("SW_VERSION_MISMATCH", "verify", f"请求 {version}，实际连接 {actual['year']}")
+        after = solidworks_processes()
+        if (after is None or after.get(pid) != actual["year"] or
+                int(get_com_member(sw, "GetProcessID")) != pid or creation_time(pid) != started):
+            raise SolidWorksConnectionError("SW_PROCESS_CHANGED", "verify", "进程 PID、创建时间或版本不一致")
+        if version is not None and actual["year"] != version:
+            raise SolidWorksConnectionError("SW_VERSION_MISMATCH", "verify", "SolidWorks 年份不匹配")
+        if launched:
+            if set(after).difference(before) != {pid}:
+                raise SolidWorksConnectionError("SW_LAUNCH_AMBIGUOUS", "verify", "启动时出现多个新进程，停止操作")
+            sw.Visible = bool(visible)
+        model = get_com_member(sw, "ActiveDoc")
 
-    if sw is None:
-        raise SolidWorksConnectionError("SW_NO_INSTANCE", "connect", "未获得 SolidWorks COM 实例")
-
-    model = _read_active_document(sw)
-    if model:
-        doc_types = {1: "零件", 2: "装配体", 3: "工程图"}
-        doc_type = get_com_member(model, "GetType")
-        title = get_com_member(model, "GetTitle")
-        print(f"当前文档: {title} (类型: {doc_types.get(doc_type, '未知')})")
-    else:
-        print("当前没有打开的文档")
-
-    metadata = {
-        "prog_id": prog_id,
-        "requested_version": int(version) if version is not None else None,
-        "started_by_cad_studio": launched_here,
-        "actual_version": actual["year"],
-        "actual_revision": actual["revision"],
-        "process_id": get_com_member(sw, "GetProcessID", default=None),
-    }
+    metadata = dict(prog_id=prog_id, requested_version=version, started_by_cad_studio=launched,
+                    actual_version=actual["year"], actual_revision=actual["revision"], process_id=pid,
+                    created_filetime=str(started), mode=mode, method=method)
     return (sw, model, metadata) if return_metadata else (sw, model)
 
 

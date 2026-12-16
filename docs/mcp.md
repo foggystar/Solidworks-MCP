@@ -30,11 +30,42 @@ uv run --frozen --python 3.13 python -X utf8 mcp-server/server.py
 
 需要客户端逐工具展示权限提示时，用 `SW_MCP_DISCOVERY=full` 显示当前传输支持的全部命名工具。两种发现模式共用同一套执行检查。
 
+### 选择 SolidWorks 实例
+
+调用 `solidworks_connect` 后，连接在当前 MCP 会话中复用。不同会话各自选择目标，主连接、视觉、原生桥和批量建模使用同一进程。用 `sw_windows` 查看可见窗口和已绑定的 `session`。可见性偏好由 `sw_operation_mode` 独立管理。
+
+| `params.mode` | 首次连接 | 适用情况 |
+| --- | --- | --- |
+| `auto`（默认） | 优先匹配已运行的实例。匹配多个时要求指定 PID，没有匹配实例时可启动。指定 PID 不存在则停止 | 日常建模 |
+| `existing` | 只查询现有的 PID 注册项和活动对象。不调用可能创建实例的构造器 | 必须留在用户的当前进程 |
+| `isolated` | 要求一个新进程，核验启动前后的 PID、创建时间和版本 | AI 单独操作一套窗口，或测试副本 |
+
+默认搜索模式下，以下是三种可选的 `sw_call_tool` 请求。完整模式直接将 `arguments` 传给 `solidworks_connect`。PID 需替换为实际值。
+
+```json
+{"name":"solidworks_connect","arguments":{"params":{"mode":"auto"}}}
+```
+
+```json
+{"name":"solidworks_connect","arguments":{"params":{"mode":"existing","process_id":1234,"version":2024}}}
+```
+
+```json
+{"name":"solidworks_connect","arguments":{"params":{"mode":"isolated","version":2024,"visible":true}}}
+```
+
+- 查看返回的 `process_id`、`created_filetime`、`mode`、`method`、`reused`、`launched_now` 和 `active_document`。绑定后再次连接默认复用，重复请求隔离模式也复用本会话已创建的隔离实例。指定其他 PID 可显式切换。若明确需要重新选择或重新启动，设置 `reconnect=true`。切换会清空旧对比基线，不关闭旧窗口。连接失败后会暂停模型操作，避免后续命令误用原窗口。此时 `sw_windows` 返回 `connection_pending=true`，核对目标后再次调用 `solidworks_connect`。
+- 隔离模式不能同时指定 PID。若本机 COM 创建请求返回了旧 PID，且进程清单不变，服务会尝试从该进程的本机程序路径启动一次，等待新 PID 注册。设置 `wait_seconds=0` 可禁用这次回退。若启动后超时，检查已出现的窗口，再按指定 PID 连接。不要反复请求新实例。隔离窗口仍访问同一文件系统，试改请使用独立副本。
+- 显式 `auto` 在 PID 注册项和活动对象缺失、版本已知且只有一个匹配实例时可尝试受控 Dispatch。Dispatch 有可能启动额外进程。若返回对象身份或进程清单变化，服务不会继续操作或自动关闭异常进程。严格禁止启动时用 `existing`。
+- 进程退出、PID 被复用或目标不符时停止，不自动改连前台窗口。先核对 PID 和文档，再显式重连。重连不会重放上次操作。实例绑定不代替路径、配置、文档版本及授权检查。
+- `solidworks_health_check` 传 `probe_channels=true` 后，`checks.channels.source=session` 检查实际绑定的三条通道，`passive_discovery` 则表示独立被动探测，不启用激活回退。主服务使用 [Windows 全局接口表](https://learn.microsoft.com/en-us/windows/win32/api/objidl/nn-objidl-iglobalinterfacetable)传递线程间 COM 引用。主服务用 [COM 接口封送](https://learn.microsoft.com/en-us/windows/win32/api/combaseapi/nf-combaseapi-comarshalinterface)通过标准输入管道向本机子进程传递同一对象的引用，操作结束即[释放](https://learn.microsoft.com/en-us/windows/win32/api/combaseapi/nf-combaseapi-coreleasemarshaldata)。COM 注册受桌面会话与权限影响。
+
 ### 环境变量
 
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
 | `SW_MCP_DISCOVERY` | `search` | `search` 发现模式；`full` 原生命名工具 |
+| `SW_ATTACH_EXISTING_DISPATCH` | 未设置 | 默认仅显式自动连接允许受控回退。`0` 禁止此回退，`1` 也允许未绑定的兼容调用尝试。始终保留 `existing` 的禁止启动约束。 |
 | `SW_MCP_APPROVAL` | `auto` | `auto`：发现模式用 `task`、完整模式用 `client`；`task`：信任客户端的任务授权，不逐次确认；`server`：本地逐次审批账本；`client`：交给客户端逐工具审批，仅允许完整模式；`elicit`：走 MCP elicitation（可能被 agent 自动应答）；`off`：关闭服务端审批 |
 | `SW_MCP_APPROVAL_DIR` | `%LOCALAPPDATA%\SolidWorksMCP\approvals` | 审批账本目录 |
 | `SW_API_LOOKUP_NETWORK` | `on` | 设置 `off` 禁止本项目 API 查证访问官方文档；不控制客户端自己的搜索 |
@@ -63,7 +94,7 @@ uv run --frozen --python 3.13 python -X utf8 mcp-server/server.py
 工具可能使用活动文档、间接路径或输入文件中的引用。目前范围授权已停用，旧范围授权也不会
 被消费。`server` / `elicit` 模式下，支持绑定的活动文档操作必须经 `sw_call_tool` 提供
 `document_target`，包含已保存文档的绝对 `path` 和 SolidWorks `process_id`。例如先使用
-`solidworks_connect` 读取 `process_id` 与 `document.path`，再把两者放进 `document_target`；
+`solidworks_connect` 读取 `process_id` 与 `active_document.path`，再把两者放进 `document_target`；
 服务端将目标与参数一起展示并绑定到批准，在持锁获取活动文档时复核 PID 和路径。
 
 未保存的文档、关闭文档、文档单位设置、添加组件、模型审查、Pack and Go 及原生子进程
@@ -159,7 +190,8 @@ uv run --frozen --python 3.13 python mcp-server/server.py --transport streamable
 | 工具 | 说明 | 是否修改 SolidWorks |
 |---|---|---|
 | `sw_model_snapshot` | 读取活动零件或装配体摘要、尺寸、质量和版本戳 | 否 |
-| `sw_verify_geometry` | 读取原生几何、特征状态，按针号与干涉验收 | 否 |
+| `sw_verify_geometry` | 读取原生几何、特征状态，按针号与干涉验收 | 启用干涉时可能改变保存标记 |
+| `solidworks_interference_check` | 在当前装配体执行干涉检查，报告实际检测设置及保存标记变化 | 可能清除选择并触发保存提示，不主动保存 |
 | `sw_place_components` | 批量插入或设置组件的完整位姿，重建后回读 | 预检否，执行是 |
 | `sw_execute_plan` | 预检并执行有限类型的建模计划 | 预检否，执行是 |
 | `cadstudio_resolve_backend` | 按能力真源、接口语义、可用运行时、Revision 和加载项条件选择 Python/C#/C++/SWBasic/OCCT 等后端 | 否 |
@@ -179,7 +211,7 @@ uv run --frozen --python 3.13 python mcp-server/server.py --transport streamable
 | `cadstudio_create_ocp_loft` | 从白名单封闭截面生成真实直纹 Loft STEP/BREP/STL，并重开验证 B-Rep | 否 |
 | `cadstudio_create_ocp_surface` | 从严格 JSON 生成平滑 Loft、直线/圆弧 Sweep、闭壳 Knit 或开放面 Thicken，并返回连续性采样证据 | 否 |
 | `solidworks_health_check` | 检查 Python 依赖、SolidWorks 检测、Motion 类型库和可选实时连接；连接时附带顶层/全部文档数、文档预算和进程私有内存 | 否 |
-| `solidworks_connect` | 连接/启动 SolidWorks 并返回活动文档摘要 | 否 |
+| `solidworks_connect` | [选择实例](#选择-solidworks-实例)、核验 PID、返回连接信息和活动文档 | 可启动新进程，不主动保存 |
 | `solidworks_new_document` | 新建零件/装配体/工程图 | 是 |
 | `solidworks_create_basic_part` | 创建基础盒体/圆柱零件，可保存并设置文档颜色 | 是 |
 | `solidworks_open_document` | 打开已有 SolidWorks 文档 | 是 |

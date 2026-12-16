@@ -9,6 +9,7 @@ from typing import Any
 
 # 每组代表一个概念；同组中多个词命中只加一次分，避免格式/同义词堆叠。
 _CONCEPTS: tuple[tuple[str, ...], ...] = (
+    ("连接实例", "切换实例", "独立实例", "隔离实例", "连接模式", "绑定进程", "solidworks connect"),
     ("批量建模", "建模计划", "execute plan", "batch operations"),
     ("坐标系对齐", "旋转矩阵", "装配定位", "place components", "transform components"),
     ("针脚", "针序", "同轴度", "几何验收", "verify geometry"),

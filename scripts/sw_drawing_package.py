@@ -19,7 +19,7 @@ from scripts.sw_rename_copy import _open_checked, _sha256
 from scripts.sw_session import SolidWorksSession
 
 
-def generate_package(spec_source, output_dir, drawing_filename="drawing.slddrw", *, overwrite=False):
+def generate_package(spec_source, output_dir, drawing_filename="drawing.slddrw", *, overwrite=False, connector=None):
     from scripts.sw_drawing import validate_generic_drawing_generation, generate_drawing_from_spec, inspect_drawing_structure, export_sheet_to_pdf
     from scripts.sw_drawing_review import review_drawing_artifacts
     from scripts.sw_review import save_review_previews, inspect_bmp_preview, collect_geometry_measurements
@@ -57,7 +57,7 @@ def generate_package(spec_source, output_dir, drawing_filename="drawing.slddrw",
     result = {"status": "blocked", "capability": "solidworks-engineering-drawing", "sourceModel": str(source),
               "outputs": {}, "manual_review_required": True}
     try:
-        with SolidWorksReadGuard(), SolidWorksSession(version=2026 if native else None, visible=True) as session:
+        with SolidWorksReadGuard(), SolidWorksSession(version=2026 if native else None, visible=True, connector=connector) as session:
             # 排队等待锁期间可能有其他进程完成同名输出；不得覆盖其结果或报告。
             if any(path.is_symlink() or (path.exists() and not overwrite) for path in (drawing_path, pdf_path, report_path)):
                 return {**result, "error_code": "DRAWING_OUTPUT_EXISTS", "message": "等待期间同名输出已出现，拒绝覆盖"}
@@ -168,7 +168,7 @@ def generate_package(spec_source, output_dir, drawing_filename="drawing.slddrw",
                 structure = inspect_drawing_structure(drawing, paper_size_hint=spec["paperSize"], title_block_box=generation["layout"].get("title_block_box"))
                 generation["structure"] = structure
                 pdf_ok = export_sheet_to_pdf(drawing, str(pdf_path), sw_app=session.sw)
-                previews = save_review_previews(drawing, output / "previews", basename=drawing_path.stem, views=("front",))
+                previews = save_review_previews(drawing, output / "previews", basename=drawing_path.stem, views=("front",), sw=session.sw)
                 preview_evidence = [inspect_bmp_preview(path) for path in previews]
                 geometry = collect_geometry_measurements(model) if spec.get("holeRequirements") else None
                 review = review_drawing_artifacts(spec, structure=structure, pdf_path=pdf_path if pdf_ok else None,

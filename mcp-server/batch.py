@@ -34,6 +34,8 @@ class Checks(Strict):
     dimensions: list[DimensionCheck] = Field(default_factory=list, max_length=256)
     interfaces: list[Interface] = Field(default_factory=list, max_length=64)
     interference: bool = False
+    interference_mode: Literal["standard", "current_settings"] = Field(
+        "standard", description="When interference is requested, use standard options or leave existing options untouched.")
     body_count: int | None = Field(None, ge=0)
     volume_mm3: float | None = Field(None, gt=0)
     volume_tolerance_mm3: float | None = Field(None, ge=0)
@@ -89,7 +91,9 @@ def connect(pid):
     from scripts.sw_vision import _attach
     from scripts.sw_connect import get_com_member as read
     from scripts.sw_camera import check_active
-    sw = _attach(pid)
+    from instance import selected
+    binding = selected()
+    sw = binding.application(pid) if binding else _attach(pid)
     if read(sw, "GetProcessID") != pid:
         raise RuntimeError("Target PID mismatch")
     model = read(sw, "ActiveDoc")

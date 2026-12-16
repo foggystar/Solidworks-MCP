@@ -1,7 +1,11 @@
 """Inspect a running SolidWorks session and dispatch explicit desktop controls."""
 from __future__ import annotations
 
+from contextvars import ContextVar
+
 from .sw_process import solidworks_processes
+
+_reference = ContextVar("worker_reference", default=None)
 
 
 def windows():
@@ -89,19 +93,10 @@ def dialogs(process_id=None):
 
 
 def _attach(pid, *, passive=False):
-    import pythoncom
-    from win32com.client import Dispatch
-
-    table = pythoncom.GetRunningObjectTable()
-    context = pythoncom.CreateBindCtx(0)
-    for entry in table:
-        try:
-            name = entry.GetDisplayName(context, None)
-        except pythoncom.com_error:
-            continue
-        if name in (f"SolidWorks_PID_{pid}", f"!SolidWorks_PID_{pid}"):
-            # Wrap a running IDispatch only. Dispatch with a ProgID could launch CAD.
-            return Dispatch(table.GetObject(entry).QueryInterface(pythoncom.IID_IDispatch))
+    reference = _reference.get()
+    if reference:
+        from .sw_binding import from_worker_reference
+        return from_worker_reference(reference, pid)
     from .sw_connect import attach_existing_by_pid
     return attach_existing_by_pid(pid, passive=passive)
 
@@ -179,6 +174,14 @@ def pack_image(meta, image, limit=4 * 1024 * 1024):
 
 
 def _request(request):
+    token = _reference.set(request.get("binding"))
+    try:
+        return _execute(request)
+    finally:
+        _reference.reset(token)
+
+
+def _execute(request):
     if request["action"] == "windows":
         return {"windows": windows()}
     if request["action"] == "dialogs":

@@ -15,12 +15,12 @@ def _main():
     return dict(process_id=int(read(sw, "GetProcessID")), revision=str(read(sw, "RevisionNumber")))
 
 
-def _vision(pid):
+def _vision(pid, reference=None):
     # Caller holds the modeling slot. Do not acquire it again via vision._worker.
     result = subprocess.run(
         [sys.executable, "-X", "utf8", "-m", "scripts.sw_vision"],
         cwd=Path(__file__).resolve().parents[1],
-        input=json.dumps(dict(action="probe", options=dict(process_id=pid))),
+        input=json.dumps(dict(action="probe", options=dict(process_id=pid), binding=reference)),
         capture_output=True, check=True, encoding="utf-8", timeout=10,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     data = json.loads(result.stdout)
@@ -29,11 +29,25 @@ def _vision(pid):
     return data
 
 
-def probe_channels(pid=None):
+def probe_channels(pid=None, binding=None):
     processes = solidworks_processes()
     report = dict(status="warning", passive=True, processes=processes,
+                  auto_dispatch_allowed=os.environ.get("SW_ATTACH_EXISTING_DISPATCH") in (None, "1"),
                   dispatch_opt_in=os.environ.get("SW_ATTACH_EXISTING_DISPATCH") == "1",
                   dispatch_attempted=False)
+    if binding is not None:
+        from .sw_binding import worker_reference
+        report.update(process_id=binding.pid, source="session", method=binding.info["method"])
+        try:
+            sw = binding.application(pid)
+            with worker_reference(sw, binding.info) as ref:
+                return _run_probes(report, binding.pid, dict(
+                    main=lambda: dict(process_id=int(read(sw, "GetProcessID")), revision=str(read(sw, "RevisionNumber"))),
+                    vision=lambda: _vision(binding.pid, ref),
+                    native=lambda: run_bridge(dict(action="probe", **ref), timeout=15)))
+        except Exception as exc:
+            return dict(report, reason="binding_unavailable", message=str(exc)[:500])
+    report["source"] = "passive_discovery"
     if not processes:
         return dict(report, reason="no_running_instance" if processes == {} else "process_list_unavailable")
     if pid is None and len(processes) == 1:
@@ -43,6 +57,10 @@ def probe_channels(pid=None):
     report["process_id"] = pid
     probes = dict(main=_main, vision=lambda: _vision(pid),
                   native=lambda: run_bridge(dict(action="probe", process_id=pid), timeout=15))
+    return _run_probes(report, pid, probes)
+
+
+def _run_probes(report, pid, probes):
     for key, probe in probes.items():
         start = monotonic()
         try:
@@ -51,7 +69,7 @@ def probe_channels(pid=None):
                 raise RuntimeError(f"PID mismatch: {result['process_id']} != {pid}")
             report[key] = dict(result, status="ok")
         except Exception as exc:
-            report[key] = dict(status="unavailable", stage="passive_attach",
+            report[key] = dict(status="unavailable", stage="session" if report["source"] == "session" else "passive_attach",
                                error_type=type(exc).__name__, message=str(exc)[:500])
         report[key]["elapsed_ms"] = round((monotonic() - start) * 1000)
     if all(report[k]["status"] == "ok" for k in probes):

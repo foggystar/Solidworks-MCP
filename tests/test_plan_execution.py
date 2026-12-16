@@ -134,13 +134,49 @@ class PlanTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "selection"):
             self.run_plan()
 
+    def test_root_component_and_in_context_edit_are_distinct(self):
+        self.model.GetType = 2
+        self.model.GetComponents = lambda top: ()
+        self.model.GetEditTargetComponent = NS(Name2="Root")
+        self.model.GetEditTarget = self.model
+        self.assertEqual(assembly.components(self.model), {})
+        for other in (None, NS()):
+            self.model.GetEditTarget = other
+            with self.assertRaises(ValueError):
+                assembly.components(self.model)
+
+    def test_verify_current_assembly_reports_dirty_without_rejecting_it(self):
+        self.target["path"] = self.model.GetPathName = str(Path.cwd() / "assembly.SLDASM")
+        self.model.GetType = 2
+        self.model.FirstFeature = None
+        self.model.GetEditTarget = self.model
+        self.model.GetEditTargetComponent = NS(Name2="Root")
+        self.model.GetComponents = lambda top: ()
+        self.model.GetSaveFlag = False
+        self.model.InterferenceDetectionManager = NS(
+            TreatSubAssembliesAsComponents=True, TreatCoincidenceAsInterference=False,
+            IgnoreHiddenBodies=True, ShowIgnoredInterferences=True,
+            IncludeMultibodyPartInterferences=False, GetInterferences=(), GetInterferenceCount=0,
+            Done=lambda: setattr(self.model, "GetSaveFlag", True))
+        params = batch.Verification(target=self.target, checks=dict(
+            interference=True, interference_mode="current_settings"))
+        result = batch.run(params, None, None, None)
+        self.assertEqual(result["status"], "pass")
+        clash = result["verification"]["assembly"]["interference"]
+        self.assertEqual(clash["mode"], "current_settings")
+        self.assertTrue(clash["options"]["ignore_hidden_bodies"])
+        self.assertTrue(clash["document_state"]["save_flag_changed"])
+        self.assertFalse(clash["document_state"]["update_stamp_changed"])
+        self.assertTrue(self.model.GetSaveFlag)
+        self.model.EditRebuild3.assert_not_called()
+
     def test_assembly_pose_and_solver_drift(self):
         pose = Pose(translation_mm=(4, 3, 2))
         self.target["path"] = self.model.GetPathName = str(Path.cwd() / "assembly.SLDASM")
         self.model.GetType = 2
         self.model.GetEditTarget = self.model
         self.model.FirstFeature = None
-        self.model.GetEditTargetComponent = None
+        self.model.GetEditTargetComponent = NS(Name2="Root")
         comp = NS(GetSuppression2=2, GetMates=None, Name2="J1-1", IsFixed=False,
                   ReferencedConfiguration="Default", GetPathName="J1.SLDPRT",
                   Transform2=NS(ArrayData=Pose().sw_data()))

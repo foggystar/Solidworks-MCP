@@ -44,12 +44,14 @@ def _worker(action, **options):
         timeout = 10 if action in ("capture", "windows", "dialogs", "probe") else 60
         if action in ("views", "pick", "show", "project", "compare_models", "mate", "dependencies", "sketch"):
             timeout = None  # The caller times out independently. Never kill a restoration handler.
-        process = subprocess.run(
-            [sys.executable, "-X", "utf8", "-m", "scripts.sw_vision"],
-            cwd=ROOT, timeout=timeout,
-            input=json.dumps({"action": action, "options": options}),
-            capture_output=True, encoding="utf-8", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
+        from instance import vision_reference
+        with vision_reference(action, options) as reference:
+            process = subprocess.run(
+                [sys.executable, "-X", "utf8", "-m", "scripts.sw_vision"],
+                cwd=ROOT, timeout=timeout,
+                input=json.dumps({"action": action, "options": options, "binding": reference}),
+                capture_output=True, encoding="utf-8", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
         if process.returncode:
             raise ToolError("SolidWorks 截图子进程异常退出")
         result = json.loads(process.stdout)
@@ -78,7 +80,15 @@ async def _control(action, timeout=60, **options):
 @mcp.tool(annotations=_READ)
 async def sw_windows() -> dict:
     """列出正在运行的 SolidWorks 可见窗口标题、版本、process_id 和最小化状态。不会启动或激活窗口。"""
-    return await asyncio.to_thread(_worker, "windows")
+    from instance import connection_pending, current
+    result = await asyncio.to_thread(_worker, "windows")
+    if connection_pending():
+        result["connection_pending"] = True
+    binding = current()
+    if binding is not None:
+        result["session"] = {"process_id": binding.pid, "mode": binding.info["mode"],
+                             "created_filetime": binding.info["created_filetime"]}
+    return result
 
 
 @mcp.tool(annotations=_READ)

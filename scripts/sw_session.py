@@ -41,7 +41,7 @@ class SolidWorksSession:
         session.export(model, r"C:\\temp\\part.step")
     """
 
-    def __init__(self, version=None, wait_seconds=5, visible=True, *, max_documents=8):
+    def __init__(self, version=None, wait_seconds=5, visible=True, *, max_documents=8, connector=None):
         """
         初始化并连接 SolidWorks。
 
@@ -50,12 +50,15 @@ class SolidWorksSession:
             wait_seconds: 新启动实例后的等待秒数。
             visible: 新启动实例是否显示窗口。
         """
-        self.sw, self.model, self.connection_info = connect_solidworks(
+        self.sw, self.model, self.connection_info = (connector or connect_solidworks)(
             version=version,
             wait_seconds=wait_seconds,
             visible=visible,
             return_metadata=True,
         )
+        if connector is not None:
+            # Borrowed MCP sessions own their process across drawing operations.
+            self.connection_info = dict(self.connection_info, started_by_cad_studio=False)
         self.max_documents = int(max_documents)
         if self.max_documents < 1:
             raise ValueError("文档预算必须大于零")

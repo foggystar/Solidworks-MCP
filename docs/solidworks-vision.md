@@ -20,9 +20,9 @@ codex mcp add solidworks -- $python -X utf8 $server
 
 ## 能列出窗口但无法连接
 
-`sw_windows` 只枚举窗口。`sw_see` 等视觉工具会在独立子进程中重新连接，先查运行对象表（ROT）中的 PID 条目，再尝试取得对应版本的活动对象并核对 PID 和版本。请先确认 MCP 与 SolidWorks 在同一桌面会话、进程完整性级别一致。
+`sw_windows` 枚举窗口并显示本会话的绑定信息。首先确认 MCP 与 SolidWorks 在同一桌面会话、进程完整性级别一致。在主服务中用 `solidworks_connect` 绑定 PID 后，视觉子进程通过临时引用复用该 COM 对象，操作前再次核验 PID、创建时间和版本。未绑定或单独运行 `vision.py` 时，先查运行对象表（ROT）中的 PID 条目，再查询活动对象。
 
-如果目标版本只有一个实例，且已确认该环境的 `Dispatch` 能返回原实例，可以为该 MCP 服务单独设置 `SW_ATTACH_EXISTING_DISPATCH=1` 并重启服务。该选项同时影响主连接和视觉子进程，默认关闭。`Dispatch` 可能启动新实例，事后的 PID、版本和进程清单校验只能阻止继续操作，不能阻止启动，也不会自动退出异常实例。
+目标版本只有一个实例且未注册活动对象时，显式调用 `solidworks_connect` 并传入 `mode="auto"` 与 `process_id` 即可尝试受控回退。禁止启动额外实例时请用 `existing`。详情见[实例选择与连接限制](mcp.md#选择-solidworks-实例)。
 
 ## 免注册查看
 

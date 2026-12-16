@@ -65,7 +65,7 @@ class DeleteInput(Target):
     feature_name: str = Field(default='ReviewedBodyExclusion',pattern=r'^[A-Za-z][A-Za-z0-9_]*$')
 
 
-def invoke_native(sw, target, action, **values):
+def invoke_native(sw, target, action, *, binding=None, **values):
     """仅由 MCP 在持锁期间调用；不提供任意代码或方法执行。"""
     from scripts.sw_connect import get_com_member as get
     expected=Path(target)
@@ -75,7 +75,11 @@ def invoke_native(sw, target, action, **values):
         raise ValueError('Active document target mismatch')
     payload=dict(process_id=int(get(sw,'GetProcessID')),source=str(expected),action=action,**values)
     try:
-        return run_bridge(payload)
+        if binding is None:
+            return run_bridge(payload)
+        from scripts.sw_binding import worker_reference
+        with worker_reference(sw, binding.info) as reference:
+            return run_bridge(dict(payload, **reference))
     except RuntimeError as exc:
         if action != "inspect" or "Requestedprocessunavailable" not in "".join(str(exc).split()):
             raise
@@ -124,7 +128,7 @@ def _unverified_host_payload(sw):
     }
 
 
-def register_tools(mcp, connect, run_locked, response_enum):
+def register_tools(mcp, connect, run_locked, response_enum, current_binding=lambda: None):
     """注册固定操作集，沿用宿主进程绑定与操作锁。"""
     def run(params,action,**values):
         def op():
@@ -132,7 +136,7 @@ def register_tools(mcp, connect, run_locked, response_enum):
             blocked=_unverified_host_payload(sw)
             if blocked:
                 return blocked
-            return invoke_native(sw,params.expected_document_path,action,**values)
+            return invoke_native(sw,params.expected_document_path,action,binding=current_binding(),**values)
         return run_locked(op,response_enum(params.response_format))
 
     @mcp.tool(name='solidworks_inspect_native_geometry',annotations={'readOnlyHint':True,'destructiveHint':False})

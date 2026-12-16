@@ -3,6 +3,7 @@ from math import dist
 from pathlib import Path
 
 from .sw_assembly import create_math_transform
+from .sw_camera import check_assembly_edit_target
 from .sw_connect import get_com_member as read, pythoncom, VARIANT
 from .sw_inspection import configuration
 from .sw_measure import inspect_interference
@@ -12,8 +13,9 @@ from .sw_review_tools.files import local_path
 
 
 def components(model):
-    if read(model, "GetType") != 2 or read(model, "GetEditTargetComponent") is not None:
-        raise ValueError("Use a top-level assembly outside in-context editing")
+    if read(model, "GetType") != 2:
+        raise ValueError("Expected an assembly")
+    check_assembly_edit_target(model)
     items = {}
     for comp in read(model, "GetComponents", True) or ():
         name = read(comp, "Name2")
@@ -206,6 +208,6 @@ def verify_assembly(model, checks):
         results.append(verify_pins(spec, relative, boards[spec.board_instance], used))
     result = dict(interfaces=results, passed=all(x["passed"] for x in results))
     if checks.interference:
-        clash = inspect_interference(model)
+        clash = inspect_interference(model, mode=checks.interference_mode)
         result.update(interference=clash, passed=result["passed"] and clash["status"] == "pass")
     return result

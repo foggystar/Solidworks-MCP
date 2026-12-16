@@ -57,7 +57,8 @@ from scripts.sw_preflight import missing_com_dependencies, solidworks_installed 
 from scripts.core.execution import normalize_tool_payload  # noqa: E402
 from artifact_access import ArtifactAccess, MAX_INLINE  # noqa: E402
 from document_identity import has_bound_document, verify_bound_document  # noqa: E402
-from operation_mode import INSTRUCTIONS, SessionMCP, visible as visible_mode  # noqa: E402
+from instance import connection_pending, current as current_binding, selected as selected_binding  # noqa: E402
+from operation_mode import INSTRUCTIONS, SessionMCP  # noqa: E402
 
 
 pythoncom = None
@@ -198,11 +199,9 @@ def _load_automation_modules() -> None:
     _automation_loaded = True
 
 
-def _session_connect(*args, **kwargs):
-    from scripts.sw_connect import connect_solidworks
-    if not visible_mode() and len(args) < 3:
-        kwargs["visible"] = False
-    return connect_solidworks(*args, **kwargs)
+def _session_connect(*, visible=True, **kwargs):
+    from instance import connect
+    return connect(visible_flag=visible, **kwargs)
 
 
 mcp = SessionMCP(
@@ -304,10 +303,24 @@ class BaseInput(BaseModel):
 
 
 class SolidWorksConnectInput(BaseInput):
-    """Input for connecting to SolidWorks."""
+    """Bind one SolidWorks process to the current conversation."""
+
+    mode: Literal["auto", "existing", "isolated"] = Field(
+        default="auto", description="auto reuses a binding, selects a unique process or launches if absent. "
+        "existing never launches. isolated requires a new PID, reused on subsequent calls.")
+    process_id: int | None = Field(default=None, gt=0, le=4294967295, strict=True,
+                                   description="Explicit existing PID. Never start a substitute if it is missing.")
+    reconnect: bool = Field(default=False, strict=True,
+                            description="Re-select explicitly. With isolated this requests a fresh instance.")
+
+    @model_validator(mode="after")
+    def check_connection(self):
+        if self.mode == "isolated" and self.process_id is not None:
+            raise ValueError("isolated cannot target an existing PID")
+        return self
 
     visible: bool = Field(default=True, description="Whether a newly started SolidWorks instance should be visible.")
-    wait_seconds: int = Field(default=5, ge=0, le=60, description="Seconds to wait after starting SolidWorks.")
+    wait_seconds: int = Field(default=45, ge=0, le=120, description="Readiness timeout after activation. Zero disables the isolated executable fallback.")
     version: Optional[int] = Field(default=None, ge=2010, le=2035, description="Optional target SolidWorks year; reject a different connected version.")
     response_format: ResponseFormat = Field(default=ResponseFormat.JSON, description="Return format.")
 
@@ -787,6 +800,8 @@ class SolidWorksBoundingBoxInput(BaseInput):
 class SolidWorksInterferenceInput(BaseInput):
     """Input for running interference detection on the active assembly."""
 
+    mode: Literal["standard", "current_settings"] = Field(
+        "standard", description="Use standard options, or current_settings to run without writing options.")
     treat_subassemblies_as_components: bool = Field(default=False)
     treat_coincidence_as_interference: bool = Field(
         default=False,
@@ -1301,10 +1316,14 @@ class SolidWorksMotionValidationInput(BaseInput):
     response_format: ResponseFormat = Field(default=ResponseFormat.JSON, description="Return format.")
 
 
+_com_thread = threading.local()
+
+
 def _coinitialize() -> None:
-    """Initialize COM for the current MCP worker thread."""
-    if pythoncom is not None:
+    """Initialize once per worker thread so the session's COM apartment stays alive."""
+    if pythoncom is not None and not getattr(_com_thread, "initialized", False):
         pythoncom.CoInitialize()
+        _com_thread.initialized = True
 
 
 def _active_model_required():
@@ -1443,6 +1462,12 @@ def _tool_error(exc: Exception, response_format: ResponseFormat = ResponseFormat
     if code:
         payload["error_code"] = str(code)
         payload["retryable"] = False
+        if getattr(exc, "stage", None) in {"attach", "verify", "launch", "locking", "ready"}:
+            payload["stage"] = exc.stage
+            payload["suggestion"] = (
+                "先用 sw_windows 核对进程和文档，再显式调用 solidworks_connect。"
+                "指定 process_id 可避免误选。已有绑定失效时加 reconnect=true，不要重复启动或重放操作。"
+            )
         if str(code) == "SW_HOLE_NOT_CREATED":
             payload["diagnostics"] = exc.diagnostics
             payload["suggestion"] = (
@@ -1936,37 +1961,20 @@ def cadstudio_create_ocp_surface(params: CadStudioOcpSurfaceInput) -> str:
 @mcp.tool(
     name="solidworks_connect",
     title="Connect to SolidWorks",
-    annotations={
-        "readOnlyHint": True,
-        "destructiveHint": False,
-        "idempotentHint": True,
-        "openWorldHint": False,
-    },
+    annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
 )
 def solidworks_connect(params: SolidWorksConnectInput = SolidWorksConnectInput()) -> str:
-    """Connect to a running SolidWorks instance or start one; return the SolidWorks version (revision) and active document status."""
+    """连接或切换 SolidWorks 实例，按 PID 绑定当前会话。auto 自动选择，existing 仅附着，isolated 独立实例。"""
 
     def op():
-        kwargs = {"wait_seconds": params.wait_seconds, "visible": params.visible}
-        if params.version is not None:
-            kwargs["version"] = params.version
-        sw, model = connect_solidworks(**kwargs)
-        try:
-            process_id = int(get_com_member(sw, "GetProcessID"))
-            if process_id <= 0:
-                process_id = None
-        except Exception:
-            process_id = None
-        revision = str(get_com_member(sw, "RevisionNumber"))
-        try:
-            year = int(revision.split(".", 1)[0]) + 1992
-        except (ValueError, IndexError):
-            year = None
+        sw, model, info = connect_solidworks(
+            mode=params.mode, process_id=params.process_id, reconnect=params.reconnect, explicit=True,
+            visible=params.visible, version=params.version, wait_seconds=params.wait_seconds, return_metadata=True)
         return {
-            "status": "ok",
-            "revision": revision,
-            "year": year,
-            "process_id": process_id,
+            "status": "ok", "revision": info["actual_revision"], "year": info["actual_version"],
+            "process_id": info["process_id"], "mode": info["mode"], "method": info["method"],
+            "reused": info["reused"], "launched_now": info["started_by_cad_studio"] and not info["reused"],
+            "created_filetime": info["created_filetime"],
             "active_document": _model_summary(model) if model else None,
         }
 
@@ -2058,6 +2066,8 @@ def solidworks_health_check(params: SolidWorksHealthCheckInput = SolidWorksHealt
             "missing_com_dependencies": missing,
             "solidworks_detected": solidworks_installed(),
             "server_path": str(SERVER_DIR / "server.py"),
+            "binding": dict(current_binding().info) if current_binding() else None,
+            "connection_pending": connection_pending(),
             "plugin_version": json.loads((REPO_DIR / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))["version"]
                 if (REPO_DIR / ".codex-plugin/plugin.json").exists() else None,
         }
@@ -2069,9 +2079,10 @@ def solidworks_health_check(params: SolidWorksHealthCheckInput = SolidWorksHealt
         elif params.check_motion_type_library:
             checks["motion_type_library"] = None
             checks["motion_type_library_ready"] = False
-        if params.start_solidworks and not missing:
+        if params.start_solidworks and not missing and not connection_pending():
             _load_automation_modules()
-            sw, model = connect_solidworks(wait_seconds=1)
+            sw, model = connect_solidworks(wait_seconds=1, process_id=params.process_id, explicit=current_binding() is None)
+            checks["binding"] = dict(current_binding().info) if current_binding() else None
             checks["solidworks_revision"] = get_com_member(sw, "RevisionNumber")
             checks["active_document"] = _model_summary(model) if model else None
             try:
@@ -2085,11 +2096,13 @@ def solidworks_health_check(params: SolidWorksHealthCheckInput = SolidWorksHealt
             except Exception as error:
                 checks["resource_status_error"] = str(error)
         issues = []
+        if connection_pending():
+            issues.append("上次连接未成功，模型操作已暂停。请核对窗口并重新调用 solidworks_connect。")
         if (params.probe_channels or params.process_id) and not missing:
             from scripts.sw_diagnostics import probe_channels
-            checks["channels"] = probe_channels(params.process_id)
+            checks["channels"] = probe_channels(params.process_id, binding=None if connection_pending() else current_binding())
             if checks["channels"]["status"] != "ok":
-                issues.append("Passive attach incomplete. Check PID, desktop permissions and channel details.")
+                issues.append("通道检查未通过，请核对 PID 和桌面权限。未绑定时可用 solidworks_connect(mode=auto, process_id=目标PID)。")
         if checks["missing_com_dependencies"]:
             issues.append("Missing Python COM dependencies.")
         if not checks["solidworks_detected"]:
@@ -2105,7 +2118,7 @@ def solidworks_health_check(params: SolidWorksHealthCheckInput = SolidWorksHealt
     return _run_locked(op, params.response_format, load_automation=False)
 
 
-def _enumerate_solidworks_windows():
+def _enumerate_solidworks_windows(process_id):
     """
     枚举 SolidWorks 顶层窗口，找出疑似模态对话框。
 
@@ -2115,6 +2128,7 @@ def _enumerate_solidworks_windows():
     """
     try:
         import win32gui  # type: ignore
+        import win32process
     except Exception:
         return None, [], "win32gui 不可用，无法枚举窗口（pywin32 未安装或不完整）"
 
@@ -2124,7 +2138,8 @@ def _enumerate_solidworks_windows():
     def visit(handle, _param):
         """@brief EnumWindows 回调，按窗口标题归类。"""
         nonlocal main_window
-        if not win32gui.IsWindowVisible(handle):
+        if (win32process.GetWindowThreadProcessId(handle)[1] != process_id
+                or not win32gui.IsWindowVisible(handle)):
             return True
         title = win32gui.GetWindowText(handle)
         if not title:
@@ -2175,7 +2190,17 @@ def solidworks_recover(params: SolidWorksRecoverInput = SolidWorksRecoverInput()
             "server_alive": True,
         }
 
-        main_window, dialogs, window_error = _enumerate_solidworks_windows()
+        from scripts.sw_binding import check_process
+        from scripts.sw_connect import creation_time, select_process, solidworks_processes
+        binding = selected_binding()
+        if binding:
+            identity = binding.info
+        else:
+            pid = select_process(solidworks_processes(), "existing")
+            identity = dict(process_id=pid, created_filetime=str(creation_time(pid)))
+        check_process(identity)
+        probe["process_id"] = identity["process_id"]
+        main_window, dialogs, window_error = _enumerate_solidworks_windows(identity["process_id"])
         probe["main_window"] = main_window
         probe["blocking_dialogs"] = dialogs
         if window_error:
@@ -2193,6 +2218,8 @@ def solidworks_recover(params: SolidWorksRecoverInput = SolidWorksRecoverInput()
                     try:
                         # WM_CLOSE 等价于点击标题栏关闭；不自动按"确定"，
                         # 以免在模板/覆盖确认框上做出用户未授权的选择。
+                        import win32process
+                        check_process(identity, win32process.GetWindowThreadProcessId(dialog["handle"])[1])
                         win32gui.PostMessage(dialog["handle"], win32con.WM_CLOSE, 0, 0)
                         dismissed.append(dialog["title"])
                     except Exception as exc:
@@ -2208,7 +2235,8 @@ def solidworks_recover(params: SolidWorksRecoverInput = SolidWorksRecoverInput()
                     try:
                         _load_automation_modules()
                         _coinitialize()
-                        sw, model = connect_solidworks(wait_seconds=1)
+                        check_process(identity)
+                        sw, model = connect_solidworks(mode="existing", process_id=identity["process_id"], wait_seconds=1)
                         com_detail = {
                             "revision": get_com_member(sw, "RevisionNumber"),
                             "active_document": _model_summary(model) if model else None,
@@ -2862,10 +2890,10 @@ def solidworks_bounding_box(params: SolidWorksBoundingBoxInput = SolidWorksBound
 @mcp.tool(
     name="solidworks_interference_check",
     title="Check Assembly Interference",
-    annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
 )
 def solidworks_interference_check(params: SolidWorksInterferenceInput = SolidWorksInterferenceInput()) -> str:
-    """Run interference detection on the active assembly and report each interference volume.
+    """Check interference on the active assembly without reopening or saving. May set the save flag.
 
     Always requires human review: zero interferences does not prove the assembly is correct
     (suppressed components are skipped), and non-zero interferences are not always defects
@@ -2874,8 +2902,11 @@ def solidworks_interference_check(params: SolidWorksInterferenceInput = SolidWor
 
     def op():
         sw, asm_model = _active_assembly_required()
+        from scripts.sw_camera import check_active
+        check_active(sw, asm_model)
         result = inspect_interference(
             asm_model,
+            mode=params.mode,
             treat_subassemblies_as_components=params.treat_subassemblies_as_components,
             treat_coincidence_as_interference=params.treat_coincidence_as_interference,
         )
@@ -3602,6 +3633,7 @@ def solidworks_pack_and_go_tool(params: SolidWorksPackAndGoInput) -> str:
             flatten=params.flatten,
             overwrite=params.overwrite,
             fallback_policy=params.fallback_policy,
+            expected_pid=int(get_com_member(_sw, "GetProcessID")),
         )
         result["document"] = _model_summary(model)
         return result
@@ -3624,7 +3656,7 @@ def solidworks_review_active(params: SolidWorksReviewInput) -> str:
 
     def op():
         _sw, model = _active_model_required()
-        report, report_path = run_review(model, params.output_dir, basename=params.basename)
+        report, report_path = run_review(model, params.output_dir, basename=params.basename, sw=_sw)
         evaluation = report.get("evaluation") or {}
         return {
             "status": "failed" if evaluation.get("status") == "fail" else "review_required" if evaluation.get("manual_review_required") else "ok",
@@ -3660,7 +3692,8 @@ def solidworks_generate_drawing(params: SolidWorksGenerateDrawingInput) -> str:
     """按 DrawingSpec 创建并重开核验工程图，导出 PDF、预览和审视报告。零件省略 modelSizeMm 时从源模型回读。SW2026 单零件可设置 views.front.orientation=auto，并用 views.sections / views.details 指定直线全剖、圆形局部放大的父视图和坐标。支持原生尺寸/基本尺寸、基准及单框/复合 GD&T（公共基准、投影公差带、轮廓偏置、CZ/SZ），原生标注限 SW2026，设计公差须明确。孔向导盲孔、贯穿柱形沉孔和直盲槽可生成原生标注及单个圆孔基准边定位。"""
 
     def op():
-        return drawing_generate_package(params.spec_path, params.output_dir, params.drawing_filename, overwrite=params.overwrite)
+        return drawing_generate_package(params.spec_path, params.output_dir, params.drawing_filename,
+                                        overwrite=params.overwrite, connector=connect_solidworks)
 
     return _run_locked(op, params.response_format)
 
@@ -3688,7 +3721,7 @@ def solidworks_review_drawing(params: SolidWorksReviewDrawingInput) -> str:
             drawing_model,
             output_dir / "previews",
             basename=params.basename,
-            views=("front", "top", "right"),
+            views=("front", "top", "right"), sw=sw,
         )
         preview_evidence = [drawing_inspect_bmp_preview(path) for path in previews]
         review = drawing_review_artifacts(
@@ -3728,7 +3761,7 @@ def solidworks_inspect_drawing(params: SolidWorksInspectDrawingInput) -> str:
             drawing_model,
             output_dir / "previews",
             basename=params.basename,
-            views=("front", "top", "right"),
+            views=("front", "top", "right"), sw=sw,
         )
         payload = {"status": structure.get("status"), "drawingPath": str(Path(params.drawing_path).resolve()), "structure": structure, "previews": [drawing_inspect_bmp_preview(path) for path in previews], "manual_review_required": True}
         report_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -4067,9 +4100,9 @@ def sw_model_snapshot(params: batch.Snapshot) -> str:
     return _run_locked(lambda: batch.snapshot(params), ResponseFormat.JSON)
 
 
-@mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False})
 def sw_verify_geometry(params: batch.Verification) -> str:
-    """自动验收原生几何、约束、尺寸、PCB 焊孔轴线、针脚对应、座面高度、插入方向及干涉，不重建。"""
+    """自动验收原生几何、约束、尺寸、PCB 焊孔轴线、针脚对应、座面高度和插入方向。可选干涉检测可能触发保存提示，不主动保存。"""
     return _plan(params)
 
 
@@ -4088,7 +4121,7 @@ def sw_execute_plan(params: PlanInput) -> str:
 from scripts.sw_native_wire import register_tools as _register_native_wire_tools
 # @brief 连接函数由持锁入口延迟加载，注册时不能提前解析尚未存在的全局名称。
 _register_native_wire_tools(
-    mcp, lambda **kwargs: connect_solidworks(**kwargs), _run_locked, ResponseFormat,
+    mcp, lambda **kwargs: connect_solidworks(**kwargs), _run_locked, ResponseFormat, current_binding,
 )
 
 

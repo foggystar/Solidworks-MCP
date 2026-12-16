@@ -44,6 +44,38 @@ class GeometryTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "MathPoint"):
                 assembly.checked_transform(sw, pose)
 
+    def test_interference_only_writes_changed_options_and_preserves_save_flag(self):
+        class Manager:
+            TreatSubAssembliesAsComponents = False
+            TreatCoincidenceAsInterference = False
+            IgnoreHiddenBodies = False
+            ShowIgnoredInterferences = True
+            IncludeMultibodyPartInterferences = False
+            GetInterferences = ()
+            GetInterferenceCount = 0
+            Done = Mock()
+
+            def __setattr__(self, key, value):
+                writes.append((key, value))
+                super().__setattr__(key, value)
+
+        writes = []
+        doc = NS(ClearSelection2=Mock(), InterferenceDetectionManager=Manager(),
+                 GetSaveFlag=True, GetUpdateStamp=143)
+        result = assembly.inspect_interference(doc)
+        self.assertEqual(result["status"], "pass")
+        self.assertEqual(writes, [])
+        self.assertFalse(result["document_state"]["save_flag_changed"])
+        result = assembly.inspect_interference(doc, treat_coincidence_as_interference=True)
+        self.assertEqual(result["changed_options"], ["treat_coincidence_as_interference"])
+        self.assertEqual(writes, [("TreatCoincidenceAsInterference", True),
+                                  ("TreatCoincidenceAsInterference", False)])
+        writes.clear()
+        Manager.IgnoreHiddenBodies = True
+        result = assembly.inspect_interference(doc, mode="current_settings")
+        self.assertTrue(result["options"]["ignore_hidden_bodies"])
+        self.assertEqual(writes, [])
+
     def test_interference_restores_settings_even_on_error(self):
         manager = NS(TreatSubAssembliesAsComponents=True, TreatCoincidenceAsInterference=True,
                      IgnoreHiddenBodies=True, ShowIgnoredInterferences=False,
@@ -51,7 +83,11 @@ class GeometryTests(unittest.TestCase):
                      GetInterferences=Mock(side_effect=RuntimeError("interrupted")))
         doc = NS(ClearSelection2=Mock(), InterferenceDetectionManager=manager)
         before = vars(manager).copy()
-        self.assertEqual(assembly.inspect_interference(doc)["status"], "blocked")
+        doc.GetSaveFlag = Mock(side_effect=[False, True])
+        result = assembly.inspect_interference(doc)
+        self.assertEqual(result["status"], "blocked")
+        self.assertTrue(result["document_state"]["save_flag_changed"])
+        self.assertIsNone(result["document_state"]["update_stamp_changed"])
         self.assertEqual(vars(manager), before)
         manager.Done.assert_called_once()
 
@@ -135,6 +171,13 @@ class GeometryTests(unittest.TestCase):
 
 
 class PolicyTests(unittest.TestCase):
+    def test_interference_policy(self):
+        self.assertTrue(policy.supports_document_identity("solidworks_interference_check"))
+        self.assertEqual(policy.classify("solidworks_interference_check")[0], policy.Effect.WRITE)
+        for enabled, effect in [(True, policy.Effect.WRITE), (False, policy.Effect.READ)]:
+            args = {"params": {"checks": {"interference": enabled}}}
+            self.assertEqual(policy.classify("sw_verify_geometry", args)[0], effect)
+
     def test_effects(self):
         params = dict(steps=[dict(op="update_dimension")])
         for dry, effect in [(True, policy.Effect.READ), (False, policy.Effect.WRITE), ("false", policy.Effect.WRITE)]:

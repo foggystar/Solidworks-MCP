@@ -8,9 +8,20 @@
 2. `sw_model_snapshot` 一次取回指定证据和 `target`。未落盘文件只返回报告。写入需要本机已保存的活动零件或装配、正确的配置与更新戳、空选择集，并退出草图和关联编辑。准备好计划后再发给服务。
 3. 用 `sw_execute_plan` 或 `sw_place_components` 预检。默认 `dry_run=true`，`ready` 仅说明前置条件通过。核对目标、修改范围、位姿和各步骤。按用户授权原样提交计划，仅改 `dry_run=false` 并附上 `plan_digest`。摘要绑定计划和预检证据，审批仍由原网关执行。严格模式按 `sw_describe_tool` 的要求在 `sw_call_tool` 外层另传 `document_target`，其中仅含相同的 `process_id` 和 `path`。
 4. 区分工具执行错误和不符合设计要求。执行异常为 `isError=true`，已完成检查但超差为 `status=failed`。遇到超时、部分完成或 `uncertain`，先看现场和更新后的快照，检查是否留在草图状态。不要自动重试整批。保存、删除、更改配合或解除固定均不在计划白名单里。
-5. 独立复查用 `sw_verify_geometry`，传最新的 `target` 和 `checks`。只读验收不强制重建。若配置或文档已变，重新取快照。
+5. 独立复查用 `sw_verify_geometry`，传最新的 `target` 和 `checks`。验收不强制重建。若配置或文档已变，重新取快照。
 
-被动探针的 `unavailable` 说明该绑定途径未通过。明确启用 `SW_ATTACH_EXISTING_DISPATCH=1` 的环境可能仍可通过原有 PID 校验回退连接。此开关沿用原默认值，诊断不会启用它。原生桥报告无法绑定请求进程时，只有 `solidworks_inspect_native_geometry` 可借用已核验的 Python 连接读取，结果会标明 `source=python_bound` 和缺失字段。
+被动探针的 `unavailable` 表示通过常规入口未找到目标。用 [solidworks_connect 选择实例](mcp.md#选择-solidworks-实例)后，三条通道均可复用该会话的连接。再次探测时核对 `checks.channels.source=session`。干涉和装配计划指定的 PID 必须与会话一致。
+
+## 干涉检查与文档状态
+
+直接检查活动装配体即可，无需另开只读副本，也不会主动保存或清除保存标记。运行前请清空选择集。独立工具 `solidworks_interference_check` 会清除选择，批量验收要求选择集为空。干涉检测可能触发保存提示，按有副作用的操作处理。若任务要求原件完全不受影响，请使用隔离副本。项目目录审查仍按原规则临时只读打开。
+
+| 检测方式 | 独立工具参数 | 批量计划或 `sw_verify_geometry` 的 `checks` |
+|---|---|---|
+| 标准检测，按需修改选项并恢复 | `{"mode":"standard"}`（默认） | `{"interference":true}` |
+| 沿用当前设置，不写入检测选项 | `{"mode":"current_settings"}` | `{"interference":true,"interference_mode":"current_settings"}` |
+
+结果中的 `options` 为实际使用的选项，`changed_options` 列出本次调整的选项。对比两次检查时请核对这些选项。查看 `document_state.before`、`after`、`save_flag_changed` 和 `update_stamp_changed`，未知值为 `null`。即使没有写入任何选项，SolidWorks 仍可能改变保存标记。批量结果位于 `verification.assembly.interference`。
 
 ## 读取示例
 

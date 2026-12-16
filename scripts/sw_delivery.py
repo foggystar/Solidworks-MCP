@@ -877,8 +877,8 @@ def _connect_comtypes_solidworks(client, progids: list[str], *, expected_pid=Non
                 last_error = exc
         if before is None:
             raise SolidWorksConnectionError("SW_PROCESS_STATE_UNAVAILABLE", "pack_and_go", "进程清单不可读，已阻止不确定的构造")
-        if expected_pid is not None and int(expected_pid) not in before:
-            raise SolidWorksConnectionError("SW_INSTANCE_NOT_READY", "pack_and_go", "父实例已不可确认，已阻止回退启动")
+        if expected_pid is not None:
+            raise SolidWorksConnectionError("SW_INSTANCE_NOT_READY", "pack_and_go", "无法附着到指定父实例，已阻止回退启动")
         for progid in progids:
             try:
                 app = client.CreateObject(progid)
@@ -902,6 +902,7 @@ def _comtypes_pack_and_go(
     include_suppressed: bool,
     flatten: bool,
     dependencies: list[str] | None = None,
+    expected_pid=None,
 ) -> dict[str, Any]:
     """@brief 进程隔离地执行 comtypes 兜底 Pack and Go。
 
@@ -909,7 +910,7 @@ def _comtypes_pack_and_go(
     服务引起，因此子进程仍须绑定父 PID，不能把进程隔离当成实例归属证据。
     """
     # 父进程只读确认身份；子进程必须附着到同一 2026 实例，不能自行拉起替代实例。
-    expected_pid = _pack_parent_pid()
+    expected_pid = expected_pid if expected_pid is not None else _pack_parent_pid()
     payload = {
         "expected_pid": expected_pid,
         "source_path": source_path,
@@ -1057,10 +1058,7 @@ def _comtypes_documents(sw):
     try:
         # comtypes 对 VT_ARRAY|VT_DISPATCH 的解包不完整。复用已验证的 pywin32
         # 只读清单，写操作仍在子进程里使用 comtypes，不改变父进程库状态。
-        try:
-            observer = win32com_client.GetActiveObject("SldWorks.Application")
-        except Exception:
-            observer = win32com_client.Dispatch("SldWorks.Application.34")
+        observer = win32com_client.GetActiveObject("SldWorks.Application")
         if int(get_com_member(observer, "GetProcessID")) != int(get_com_member(sw, "GetProcessID")):
             raise ValueError("清单观察器不是当前回退实例")
         return list(get_com_member(observer, "GetDocuments") or [])
@@ -1094,6 +1092,7 @@ def pack_and_go(
     flatten: bool = False,
     overwrite: bool = False,
     fallback_policy: str = "stage_dependencies",
+    expected_pid=None,
 ) -> dict[str, Any]:
     """执行原生 Pack and Go，并按策略处理不同版本的依赖枚举缺失。
 
@@ -1150,6 +1149,7 @@ def pack_and_go(
                 include_suppressed=include_suppressed,
                 flatten=flatten,
                 dependencies=required_dependencies,
+                expected_pid=expected_pid,
             )
         except Exception as comtypes_exc:
             if isinstance(comtypes_exc, SolidWorksConnectionError):
