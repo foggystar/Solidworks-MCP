@@ -1,0 +1,42 @@
+{
+  "name": "dsh-solidworks",
+  "version": "0.1.0",
+  "description": "SolidWorks MCP tools and parametric modeling skills for DeepSeek Harness on Windows",
+  "license": "MIT",
+  "repository": "github:foggystar/Solidworks-MCP",
+  "homepage": "https://github.com/foggystar/Solidworks-MCP/tree/dsh",
+  "engines": { "dsh": "^0.3.0-rc.2" },
+  "dsh": {
+    "bundle": {
+      "platforms": ["win32"],
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "exports": {
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "cordis.patch.yml",
+    "icon.svg",
+    "locale/*.json",
+    "pyproject.toml",
+    "uv.lock",
+    "mcp-server/*.py",
+    "scripts/**/*.py",
+    "scripts/capabilities.yaml",
+    "scripts/profiles/**/*.json",
+    "scripts/schemas/*.json",
+    "scripts/sw_native_wire.cs",
+    "scripts/sw_native_wire.ps1",
+    "docs/skills/",
+    "docs/deepseek-plugin.md",
+    "docs/mcp.md",
+    "docs/native-review.md",
+    "docs/native-wire-tools.md",
+    "docs/parametric-modeling.md",
+    "docs/security.md",
+    "docs/solidworks-vision.md"
+  ]
+}

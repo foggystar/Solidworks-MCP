@@ -1,0 +1,25 @@
+- insert:
+    - id: solidworks-mcp
+      name: '@deepseek-ai/dsh-mcp-client'
+      inject: [pluginPackages]
+      config:
+        serverName: solidworks
+        transport: stdio
+        command: uv
+        cwd: !!js "ctx.pluginPackages.packageOf('dsh-solidworks', ctx.baseUrl).dir"
+        args: [run, --frozen, --python, '3.13', python, -X, utf8, mcp-server/server.py]
+        env:
+          UV_PROJECT_ENVIRONMENT: !!js "dshPath('cache', 'dsh-solidworks', ctx.pluginPackages.packageOf('dsh-solidworks', ctx.baseUrl).version)"
+          SW_ATTACH_EXISTING_DISPATCH: !!js "process.env.SW_ATTACH_EXISTING_DISPATCH === '1' ? '1' : '0'"
+        startupTimeoutMs: 120000
+        toolCallTimeoutMs: 240000
+        failOnStartupError: true
+
+    - id: solidworks-skills
+      name: '@deepseek-ai/dsh-skill-filesystem'
+      inject: [pluginPackages]
+      config:
+        providerName: dsh-solidworks
+        includeDefaultRoots: false
+        customSkillDirs:
+          - !!js "ctx.pluginPackages.packageOf('dsh-solidworks', ctx.baseUrl).dir + '/docs/skills'"

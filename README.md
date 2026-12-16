@@ -1,6 +1,6 @@
 # SolidWorks MCP
 
-让 Codex 在你已打开的 SolidWorks 窗口里查看模型、演示建模步骤、修改零件和检查装配。
+让 DeepSeek Harness 或 Codex 在你已打开的 SolidWorks 窗口里查看模型、演示建模步骤、修改零件和检查装配。
 
 ## 能做什么
 
@@ -11,6 +11,12 @@
 | 修改零件 | 把支架加长 20 mm，保持安装孔位置不变，重建后复核孔距。 |
 | 审查装配 | 检查这组同心配合，找出缺少公差信息的孔和轴。 |
 | 对比版本 | 对比两个版本的尺寸和特征依赖，列出受影响的装配接口。 |
+
+## 在 DeepSeek Harness 中使用
+
+在 Windows 上安装 SolidWorks 和 uv。用 DSH 插件管理器安装本分支仓库根目录中的 `dsh-solidworks`，启用后新建对话，输入 **“使用 SolidWorks MCP，只读列出当前窗口，不保存文件。”**
+
+插件会启动本地 MCP 服务并加载两个 Skill。已有同名 MCP 服务时只保留一个入口。详见[安装、打包和 SolidWorks 2024 连接排错](docs/deepseek-plugin.md)。
 
 ## 在 Codex 中使用
 
