@@ -20,8 +20,9 @@ codex mcp get solidworks --json
 - “使用 SolidWorks MCP，检查当前装配体的同心配合，列出参与的孔轴、实际直径和缺失的公差证据。”
 - “用 SolidWorks MCP 切换到后台，对比这两个文件的驱动尺寸和特征依赖，保持原件不变。”
 
-从插件 1.2.0 起，安装一次即可使用两个 Skill。
+插件 1.4.2 随附三个 Skill。更新插件后，在新对话里选择需要的工作方式。
 
+- [`$solidworks-fast-modeling`](skills/solidworks-fast-modeling/SKILL.md) 复用当前连接，按依赖合并零件操作或装配定位，先预检再按授权执行，并核对验收结果。
 - [`$solidworks-mcp`](skills/solidworks-mcp/SKILL.md) 负责连接已有窗口、选择工具和展示操作。首次使用默认可见，详情见[对话偏好与原生审查](native-review.md)。
 - [`$solidworks-parametric-modeling`](skills/solidworks-parametric-modeling/SKILL.md) 负责规划制造工序、建立参数驱动关系并核验改型。可单独讨论方案，也可结合 MCP 检查实际模型。打印补偿示例仅供估算，优先采用项目实测数据。
 

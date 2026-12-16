@@ -16,6 +16,7 @@ description: 用户要通过 SolidWorks MCP 观察已有窗口、演示建模步
 
 ## 先取证，再按计划批量操作
 
+- 对连续建模、批量改参、装配定位或改参回归，使用[快速建模 Skill](../solidworks-fast-modeling/SKILL.md)组织快照、预检和验收。复用已核实的会话、操作模式和目标。只读讲解无需启动批处理。
 - 优先用 `sw_project_audit` 的 `fields` 一次读齐项目所需的特征、草图、尺寸、包围盒、质量和体积。单个活动模型用 `sw_model_snapshot`。复用同一配置和更新戳的结果，按异常项补查。精确孔轴用 `solidworks_inspect_hole_features`。
 - 写入前先算好尺寸、坐标系、依赖和验收条件。已保存零件的连续改尺寸、草图拉伸和阵列用 `sw_execute_plan`。装配定位用 `sw_place_components`。传快照返回的 `target`，预检后核对影响范围，按用户授权提交原计划及 `plan_digest`。仅在展示关键节点、目标变化或需要新画面时重新截图。
 - 核查执行结果里的重建与验收证据。独立复查用 `sw_verify_geometry`。连接器要核对 Pin 1、针序、安装方向和座面。不得用无干涉替代针孔检查。查看[参数示例和限制](../../batch-modeling.md)。
