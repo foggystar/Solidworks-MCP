@@ -1,12 +1,13 @@
 """Typed plans. Registration is COM-free, execution uses one existing PID and one lock."""
 from time import monotonic
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import Field, StrictBool, model_validator
 
 from document_identity import DocumentIdentity, has_bound_document, verify_bound_document
 from policy import canonical_digest
 from scripts.sw_poses import Interface, Name, Placement, Strict
+from scripts.sw_cancellation import OperationStopped, checkpoint
 
 
 class Target(Strict):
@@ -50,9 +51,37 @@ class Checks(Strict):
         return self
 
 
+class GeometryScope(Strict):
+    body_names: list[Name] = Field(default_factory=list, max_length=256,
+        description="Exact, unique solid body names in each PCB part. Omit to scan all bodies.")
+    expected_hole_diameters_mm: list[Annotated[float, Field(gt=0, strict=True)]] = Field(
+        default_factory=list, max_length=128, description="Only measure cylinders near these diameters in mm.")
+    diameter_tolerance_mm: float = Field(.05, gt=0, strict=True)
+
+    @model_validator(mode="after")
+    def validate_scope(self):
+        if not self.body_names and not self.expected_hole_diameters_mm:
+            raise ValueError("Specify body_names or expected_hole_diameters_mm")
+        if len(set(self.body_names)) != len(self.body_names):
+            raise ValueError("Duplicate body name")
+        return self
+
+
+TimeoutSeconds = Annotated[int, Field(ge=1, le=210, strict=True,
+    description="Server deadline in seconds. Stops between COM calls. Default 180, before the 240 s client limit.")]
+
+
 class Verification(Strict):
     target: Target
     checks: Checks = Field(default_factory=Checks)
+    geometry_scope: GeometryScope | None = Field(None, description="Restrict PCB hole measurements for checks.interfaces.")
+    timeout_seconds: TimeoutSeconds = 180
+
+    @model_validator(mode="after")
+    def require_interfaces(self):
+        if self.geometry_scope is not None and not self.checks.interfaces:
+            raise ValueError("geometry_scope requires checks.interfaces")
+        return self
 
 
 class Batch(Verification):
@@ -128,18 +157,20 @@ def linear(model, name):
     return float(read(dim, "SystemValue")) * 1000
 
 
-def verify(model, checks, requested=None):
+def verify(model, checks, requested=None, geometry_scope=None, *, sw=None):
     from scripts.sw_connect import get_com_member as read
     from scripts.sw_inspection import inspect_model
     from scripts.sw_measure import collect_mass_properties
     from scripts.sw_batch_assembly import mate_health, verify_assembly
-    report = inspect_model(model)
+    checkpoint()
+    report = inspect_model(model, visit=lambda *_: checkpoint())
     sketches = [s for s in report["sketches"] if s["state"] != "fully"]
     result = dict(feature_issues=report["feature_issues"], sketch_flags=sketches,
                   needs_rebuild=report["needs_rebuild"], errors=report["errors"], dimensions=[])
     passed = (bool(report["feature_count"]) and report["needs_rebuild"] == 0 and not report["errors"]
               and not report["feature_issues"] and not (checks.fully_defined and sketches))
     for d in [*(requested or []), *checks.dimensions]:
+        checkpoint()
         actual = linear(model, d.name)
         ok = abs(actual-d.value_mm) <= d.tolerance_mm
         result["dimensions"].append(dict(**d.model_dump(), actual_mm=actual, passed=ok))
@@ -156,7 +187,7 @@ def verify(model, checks, requested=None):
         result["mate_issues"] = mate_health(model)
         passed &= not result["mate_issues"]
     if checks.interfaces or checks.interference:
-        result["assembly"] = verify_assembly(model, checks)
+        result["assembly"] = verify_assembly(model, checks, geometry_scope, sw=sw)
         passed &= result["assembly"]["passed"]
     return dict(result, passed=passed)
 
@@ -184,6 +215,7 @@ def prepare(sw, model, params):
         linear(model, d.name)
     aliases, dims, rows = set(), set(), []
     for step in getattr(params, "steps", ()):
+        checkpoint()
         if step.op == "place_components":
             if len(params.steps) != 1:
                 raise ValueError("Group all assembly placements in one place_components step")
@@ -251,7 +283,7 @@ def run(params, extrude, pattern, fix):
     prepared = prepare(sw, model, params)
     guard(True)
     if not writing:
-        evidence = verify(model, params.checks)
+        evidence = verify(model, params.checks, geometry_scope=params.geometry_scope, sw=sw)
         guard(True)
         return dict(status="pass" if evidence["passed"] else "failed", verification=evidence)
     steps = params.steps
@@ -285,7 +317,9 @@ def run(params, extrude, pattern, fix):
 
     try:
         for i, step in enumerate(steps):
+            checkpoint()
             guard(stamp=i == 0)
+            checkpoint()
             started = monotonic()
             row = dict(index=i, op=step.op, status="started")
             done.append(row)
@@ -325,7 +359,7 @@ def run(params, extrude, pattern, fix):
         for spec in checks.interfaces:
             spec.instance = aliases.get(spec.instance, spec.instance)
             spec.board_instance = aliases.get(spec.board_instance, spec.board_instance)
-        evidence = verify(model, checks, requested)
+        evidence = verify(model, checks, requested, params.geometry_scope, sw=sw)
         if steps[0].op == "place_components":
             evidence["placement_passed"] = placement_ok
             evidence["passed"] &= placement_ok
@@ -335,6 +369,8 @@ def run(params, extrude, pattern, fix):
         outcome.update(status="ok" if evidence["passed"] else "failed",
                        verification=evidence, update_stamp=stamp, aliases=aliases)
     except Exception as exc:
+        if isinstance(exc, OperationStopped):
+            outcome["error_code"] = exc.code
         if done and done[-1]["status"] == "started":
             done[-1]["status"] = "uncertain"
         outcome.update(status="error", stage=stage, message=str(exc), changes_possible=bool(done),

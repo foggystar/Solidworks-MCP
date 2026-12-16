@@ -12,11 +12,14 @@ import math
 import re
 import sys
 from pathlib import Path
+from time import monotonic
 
 try:
+    from .sw_cancellation import OperationStopped, checkpoint
     from .sw_connect import connect_solidworks, get_com_member, open_document
     from .sw_preflight import import_com_dependencies
 except ImportError:
+    from sw_cancellation import OperationStopped, checkpoint
     from sw_connect import connect_solidworks, get_com_member, open_document
     from sw_preflight import import_com_dependencies
 
@@ -733,12 +736,15 @@ def group_coaxial_hole_segments(segments, position_tolerance_mm=0.05, axis_toler
     """
     groups = []
     for segment in segments:
+        checkpoint()
         axis = _unit_vector(segment.get("axis") or [])
         origin = segment.get("position_mm") or segment.get("origin_mm") or []
         if axis is None or len(origin) < 3:
             continue
         matched = None
-        for group in groups:
+        for i, group in enumerate(groups):
+            if i % 256 == 0:
+                checkpoint()
             group_axis = group["axis"]
             parallel = abs(sum(axis[index] * group_axis[index] for index in range(3)))
             distance = _axis_distance_mm(origin, group["position_mm"], group_axis)
@@ -752,6 +758,7 @@ def group_coaxial_hole_segments(segments, position_tolerance_mm=0.05, axis_toler
 
     normalized = []
     for group in groups:
+        checkpoint()
         diameters = sorted({round(float(item.get("diameter_mm", 0.0)), 6) for item in group["segments"]})
         normalized.append({
             "position_mm": [round(float(value), 6) for value in group["position_mm"]],
@@ -775,6 +782,7 @@ def validate_hole_positions(measurements, expected_holes, position_tolerance_mm=
     checks = []
     used = set()
     for index, expected in enumerate(expected_holes):
+        checkpoint()
         expected_position = expected.get("position_mm") or []
         expected_diameter = float(expected.get("diameter_mm", 0.0))
         best = None
@@ -808,7 +816,25 @@ def validate_hole_positions(measurements, expected_holes, position_tolerance_mm=
     }
 
 
-def collect_geometry_measurements(model):
+def _measurement_bodies(bodies, names):
+    """Resolve all names before measuring. Never silently expand an empty selection."""
+    if not names:
+        return list(enumerate(bodies))
+    wanted, found = set(names), {}
+    for index, body in enumerate(bodies):
+        checkpoint()
+        name = get_com_member(body, "Name")
+        if name in wanted:
+            if name in found:
+                raise ValueError(f"Ambiguous solid body name: {name}")
+            found[name] = (index, body)
+    missing = wanted.difference(found)
+    if missing:
+        raise ValueError(f"Solid bodies not found: {sorted(missing)}")
+    return sorted(found.values(), key=lambda pair: pair[0])
+
+
+def collect_geometry_measurements(model, *, geometry_scope=None):
     """
     @brief 从零件 B-Rep 读取包围盒和内部圆柱面，生成制造级机器证据。
     @param model SolidWorks IModelDoc2/IPartDoc 对象。
@@ -817,7 +843,15 @@ def collect_geometry_measurements(model):
     `FaceInSurfaceSense=True` 的圆柱面按内部孔壁记录；False 的外圆柱面仍保留在
     `cylindrical_faces`，但不会被 Reviewer Gate 当作孔径证据。
     """
+    started = monotonic()
+    checkpoint()
+    names = geometry_scope.body_names if geometry_scope else []
+    diameters = geometry_scope.expected_hole_diameters_mm if geometry_scope else []
+    scope = dict(body_names=names, expected_hole_diameters_mm=diameters,
+                 diameter_tolerance_mm=geometry_scope.diameter_tolerance_mm if diameters else None,
+                 total_bodies=0, measured_bodies=0, faces_scanned=0, cylinders_filtered=0)
     measurements = {
+        "scope": scope,
         "units": "mm",
         "measurement_source": "SolidWorks API GetPartBox(True) + B-Rep cylindrical faces",
         "envelope_mm": None,
@@ -847,19 +881,31 @@ def collect_geometry_measurements(model):
         measurements["errors"].append(f"包围盒读取失败: {exc}")
 
     try:
+        checkpoint()
         bodies = get_com_member(model, "GetBodies2", 0, False) or []
-        for body_index, body in enumerate(bodies):
+        scope["total_bodies"] = len(bodies)
+        selected = _measurement_bodies(bodies, names)
+        scope["body_selection_ms"] = round((monotonic()-started)*1000)
+        for body_index, body in selected:
+            checkpoint()
+            scope["measured_bodies"] += 1
             for face_index, face in enumerate(get_com_member(body, "GetFaces") or []):
+                checkpoint()
+                scope["faces_scanned"] += 1
                 try:
                     surface = get_com_member(face, "GetSurface")
                     if not surface or not get_com_member(surface, "IsCylinder"):
                         continue
                     params = list(get_com_member(surface, "CylinderParams") or [])
                     if len(params) < 7:
+                        raise ValueError("CylinderParams missing cylinder geometry")
+                    diameter_mm = float(params[6]) * 2000.0
+                    if diameters and not any(abs(diameter_mm - d) <= geometry_scope.diameter_tolerance_mm
+                                             for d in diameters):
+                        scope["cylinders_filtered"] += 1
                         continue
                     internal = bool(get_com_member(face, "FaceInSurfaceSense"))
                     area_mm2 = float(get_com_member(face, "GetArea") or 0.0) * 1_000_000.0
-                    diameter_mm = float(params[6]) * 2000.0
                     circumference_mm = 3.141592653589793 * diameter_mm
                     cylinder = {
                         "diameter_mm": round(diameter_mm, 6),
@@ -889,15 +935,21 @@ def collect_geometry_measurements(model):
                         else:
                             evidence["classification_reason"] = "internal cylinder has more than two boundary edges"
                             measurements["slot_arc_candidates"].append(evidence)
+                except OperationStopped:
+                    raise
                 except Exception as exc:
                     measurements["errors"].append(f"圆柱面读取失败 body={body_index} face={face_index}: {exc}")
+    except OperationStopped:
+        raise
     except Exception as exc:
         measurements["errors"].append(f"实体拓扑读取失败: {exc}")
+    checkpoint()
     measurements["hole_count"] = len(measurements["holes"])
     measurements["hole_groups"] = group_coaxial_hole_segments(measurements["holes"])
     measurements["compound_holes"] = [
         group for group in measurements["hole_groups"] if group["feature_kind"] == "compound"
     ]
+    scope.update(hole_groups=len(measurements["hole_groups"]), elapsed_ms=round((monotonic()-started)*1000))
     return measurements
 
 

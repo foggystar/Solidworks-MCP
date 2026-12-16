@@ -147,13 +147,17 @@ class Interface(Strict):
 
 def verify_pins(spec, board_from_connector, groups, used):
     """Match indexed pin datums to distinct measured B-Rep hole axes, never nearest-pin remapping."""
+    from .sw_cancellation import checkpoint
     rows = []
     for p in spec.pins:
+        checkpoint()
         normal = unit(p.insertion_axis)
         point = board_from_connector.point(p.seat_mm)
         axis = board_from_connector.vector(p.axis)
         candidates = []
         for index, group in enumerate(groups):
+            if index % 256 == 0:
+                checkpoint()
             if p.diameter_mm is not None and not any(
                     abs(d-p.diameter_mm) <= spec.diameter_tolerance_mm for d in group["diameters_mm"]):
                 continue

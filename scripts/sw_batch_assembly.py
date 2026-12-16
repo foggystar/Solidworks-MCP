@@ -4,12 +4,14 @@ from pathlib import Path
 
 from .sw_assembly import create_math_transform
 from .sw_camera import check_assembly_edit_target
+from .sw_cancellation import checkpoint
 from .sw_connect import get_com_member as read, pythoncom, VARIANT
 from .sw_inspection import configuration
 from .sw_measure import inspect_interference
 from .sw_poses import I, ZERO, Pose, verify_pins
 from .sw_review import collect_geometry_measurements
 from .sw_review_tools.files import local_path
+from .sw_review_tools.native import native_reads
 
 
 def components(model):
@@ -18,6 +20,7 @@ def components(model):
     check_assembly_edit_target(model)
     items = {}
     for comp in read(model, "GetComponents", True) or ():
+        checkpoint()
         name = read(comp, "Name2")
         if not name or name in items:
             raise ValueError("Ambiguous component name")
@@ -81,6 +84,7 @@ def prepare(sw, model, placements):
               for name, c in items.items()}
     rows = []
     for item in placements:
+        checkpoint()
         if item.target and item.target.instance in moved:
             raise ValueError("A target frame must be stationary throughout the batch")
         row = dict(instance=item.instance, alias=item.alias, fix=item.fix)
@@ -106,6 +110,9 @@ def insert(model, rows):
     def strings(values):
         return VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_BSTR, values)
 
+    # SW 2024 dynamic IDispatch can misclassify this method as a property.
+    if hasattr(model, "_FlagAsMethod"):
+        model._FlagAsMethod("AddComponents3")
     result = read(model, "AddComponents3", strings(names),
                   VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_R8, values), strings([""] * len(rows)))
     if not result or len(result) != len(rows):
@@ -125,6 +132,7 @@ def place(sw, model, prepared, guard, fix, evidence):
             if Path(row["path"]).stat().st_mtime_ns != row["file_mtime_ns"]:
                 raise RuntimeError("Component file changed since preflight")
         guard()
+        checkpoint()
         insert(model, new)
     items = components(model)
     ids = [r["instance"] for r in rows]
@@ -132,19 +140,23 @@ def place(sw, model, prepared, guard, fix, evidence):
             or set(items) != set(prepared["before"]) | set(ids)):
         raise RuntimeError("Unexpected component set after insertion")
     for row in rows:
+        checkpoint()
         comp = items[row["instance"]]
         if "path" not in row:
             matrix = checked_transform(sw, Pose(**row["root_pose"]))
             guard()
             if read(comp, "IsFixed") or read(comp, "GetMates"):
                 raise RuntimeError("Component constraint state changed")
+            checkpoint()
             if not read(comp, "SetTransformAndSolve2", matrix):
                 raise RuntimeError("SetTransformAndSolve2 rejected " + row["instance"])
         row["applied"] = True
     for row in rows:
+        checkpoint()
         comp = items[row["instance"]]
         if row["fix"] and not read(comp, "IsFixed"):
             guard()
+            checkpoint()
             if not fix(model, comp, True):
                 raise RuntimeError("FixComponent failed")
 
@@ -179,10 +191,12 @@ def mate_health(model):
     from .sw_review_tools.native import features, kind
     issues = []
     for group in features(model):
+        checkpoint()
         if kind(group) != "MateGroup":
             continue
         feature = read(group, "GetFirstSubFeature")
         while feature is not None:
+            checkpoint()
             if kind(feature).startswith("Mate") and not read(feature, "IsSuppressed"):
                 state = _feature_health(feature)
                 if state["health_status"] != "healthy":
@@ -191,22 +205,32 @@ def mate_health(model):
     return issues
 
 
-def verify_assembly(model, checks):
+def verify_assembly(model, checks, geometry_scope=None, *, sw=None):
     items = components(model)
     used, boards, results = set(), {}, []
+    scopes = {}
     for spec in checks.interfaces:
+        checkpoint()
         board, connector = items[spec.board_instance], items[spec.instance]
         if spec.board_instance not in boards:
             doc = document(board)
             if read(doc, "GetType") != 1:
                 raise ValueError("PCB must be a resolved native part")
-            measurements = collect_geometry_measurements(doc)
+            stamp = read(doc, "GetUpdateStamp")
+            with native_reads(sw):
+                measurements = collect_geometry_measurements(doc, geometry_scope=geometry_scope)
+            if read(doc, "GetUpdateStamp") != stamp or configuration(doc) != read(board, "ReferencedConfiguration"):
+                raise RuntimeError("PCB changed during measurement")
             if measurements["errors"]:
                 raise RuntimeError(f"Incomplete board geometry: {measurements['errors'][:3]}")
             boards[spec.board_instance] = measurements["hole_groups"]
+            scopes[spec.board_instance] = measurements["scope"]
         relative = transform(board).inverse().compose(transform(connector))
         results.append(verify_pins(spec, relative, boards[spec.board_instance], used))
     result = dict(interfaces=results, passed=all(x["passed"] for x in results))
+    if scopes:
+        result["board_measurements"] = scopes
+    checkpoint()
     if checks.interference:
         clash = inspect_interference(model, mode=checks.interference_mode)
         result.update(interference=clash, passed=result["passed"] and clash["status"] == "pass")

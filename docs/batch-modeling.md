@@ -71,6 +71,12 @@
   "arguments": {"params": {
     "target": {"process_id": 1234, "path": "D:/Work/PCB.SLDASM", "configuration": "Default", "update_stamp": 38},
     "dry_run": true,
+    "geometry_scope": {
+      "body_names": ["PCB_Substrate"],
+      "expected_hole_diameters_mm": [1.0],
+      "diameter_tolerance_mm": 0.05
+    },
+    "timeout_seconds": 90,
     "placements": [
       {"instance": "J1-1", "source_frame": "Pin1_Seat", "target": {"instance": "PCB-1", "frame": "J1_Footprint"}},
       {"path": "D:/Work/J2.SLDPRT", "alias": "J2", "root_pose": {
@@ -100,3 +106,19 @@
 - **坐标系对齐**　`source_frame` 和 `target.frame` 可传已有组件中的坐标系名称，或显式的局部位姿。新组件的源坐标系须用显式位姿。目标组件位姿乘目标局部系、安装偏置 `offset` 和源局部系的逆，得到待装组件的根系位姿。
 - **针孔证据**　调用方提供带编号的针脚局部基准点和有向轴线，以及 PCB 局部孔中心、安装面法向和公差。工具读取实际组件位姿和板上 B-Rep 孔组，逐一核对针脚对应、径向偏差、方向和座面距离。无唯一匹配、同孔重复分配、超差均不通过。用真实设计数据覆盖所有需要验证的针脚。单针不足以判定绕轴旋转。针脚基准和安装面来自输入，工具不会从任意 STEP 自动识别 Pin 1，也不证明孔贯通或电气正确。
 - **人工复核**　干涉检查可能包含设计过盈或漏掉压缩件。查看配合问题、实际固定状态与非目标组件漂移。未明确要求时不固定已有组件。
+
+## 大型 PCB 针孔验收
+
+从 1.3.2 起，`sw_verify_geometry`、`sw_place_components` 和 `sw_execute_plan` 的 `params.geometry_scope` 限定 `checks.interfaces` 的板件孔位采集。它和 `target`、`checks` 同级，不影响干涉、装配姿态、体积或实体总数检查。单独检查当前零件时，`solidworks_inspect_hole_features` 接受相同的参数。
+
+1. 在板件的实体文件夹核对基材的实际名称。上例的 `PCB_Substrate` 是占位名。按 `body_names` 精确匹配后才读取面，缺失或重名会导致验收失败。多个板件若名称不同，应分别验收。省略该字段会遍历所有实体。
+2. 已知镀孔直径时可传 `expected_hole_diameters_mm`。筛选公差默认 ±0.05 mm，独立于接口验收公差。仅按直径筛选仍需判断每个面的类型。复合孔审查应包含全部相关孔径或省略孔径筛选，避免遗漏同轴孔段。省略整个 `geometry_scope` 保留全量扫描。
+3. 同次调用的多个连接器共用同一板件实例的孔组。查看 `verification.assembly.board_measurements` 中各板件的实体总数、参与测量的实体数、面数、孔组数和耗时。零件检查返回 `measurements.scope`。包围盒始终覆盖整个零件。
+
+孔位读取期间使用 [CommandInProgress](https://help.solidworks.com/2024/english/api/sldworksapi/SolidWorks.Interop.sldworks~SolidWorks.Interop.sldworks.ISldWorks~CommandInProgress.html) 减少连续 COM 读取间的更新，结束或取消后恢复原值。
+
+### 超时与取消
+
+四个工具的 `params.timeout_seconds` 限制整次执行，默认 180 秒，可设置 1–210 秒。超时返回 `SW_GEOMETRY_TIMEOUT`。收到 MCP 取消通知时，服务在后续检查点停止。若客户端只停止等待，服务端的执行时限仍然有效。等待期间可用 `sw_windows` 和 `sw_dialogs` 核对现场。
+
+已经进入的 COM 调用需等待它返回。操作锁在清理完毕后释放。写入计划超时不会自动回滚，先重新读取模型和更新戳，再决定是否需要重新预检。对于首次装配，建议单独完成定位，再调用 `sw_verify_geometry` 复查针孔。

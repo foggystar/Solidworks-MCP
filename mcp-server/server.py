@@ -58,7 +58,9 @@ from scripts.core.execution import normalize_tool_payload  # noqa: E402
 from artifact_access import ArtifactAccess, MAX_INLINE  # noqa: E402
 from document_identity import has_bound_document, verify_bound_document  # noqa: E402
 from instance import connection_pending, current as current_binding, selected as selected_binding  # noqa: E402
-from operation_mode import INSTRUCTIONS, SessionMCP  # noqa: E402
+from operation_mode import INSTRUCTIONS, SessionMCP, cad_slot  # noqa: E402
+from scripts.sw_cancellation import OperationStopped, checkpoint, operation_budget  # noqa: E402
+import batch  # noqa: E402
 
 
 pythoncom = None
@@ -1201,6 +1203,8 @@ class HoleExpectationInput(BaseInput):
 class SolidWorksHoleInspectionInput(BaseInput):
     """Input for inspecting B-Rep holes and optional expected positions."""
 
+    geometry_scope: batch.GeometryScope | None = None
+    timeout_seconds: batch.TimeoutSeconds = 180
     expected_holes: list[HoleExpectationInput] = Field(default_factory=list)
     position_tolerance_mm: float = Field(default=0.1, gt=0.0, le=10.0)
     diameter_tolerance_mm: float = Field(default=0.05, gt=0.0, le=10.0)
@@ -1462,6 +1466,8 @@ def _tool_error(exc: Exception, response_format: ResponseFormat = ResponseFormat
     if code:
         payload["error_code"] = str(code)
         payload["retryable"] = False
+        if isinstance(exc, OperationStopped):
+            payload["suggestion"] = "核对文档状态和实体筛选条件，不要自动重放写入。"
         if getattr(exc, "stage", None) in {"attach", "verify", "launch", "locking", "ready"}:
             payload["stage"] = exc.stage
             payload["suggestion"] = (
@@ -3844,6 +3850,40 @@ def solidworks_create_hole_feature(params: SolidWorksHoleFeatureInput) -> str:
     return _run_locked(op, params.response_format)
 
 
+async def _run_geometry(operation, params, response_format):
+    """Keep stdio responsive. A cancelled client must never release another thread's CAD lock."""
+    cancelled = threading.Event()
+    deadline = time.monotonic() + params.timeout_seconds
+
+    def measured():
+        with operation_budget(deadline, cancelled):
+            result = operation()
+            if result.get("status") != "error":
+                checkpoint()
+            return result
+
+    def worker():
+        if not cad_slot.acquire(blocking=False):
+            raise ToolError("SolidWorks 操作仍在进行，请稍后重试")
+        try:
+            return _run_locked(measured, response_format, timeout_seconds=0)
+        finally:
+            cad_slot.release()
+
+    try:
+        return await asyncio.wait_for(asyncio.to_thread(worker), timeout=params.timeout_seconds)
+    except asyncio.CancelledError:
+        cancelled.set()
+        raise
+    except asyncio.TimeoutError:
+        cancelled.set()
+        error = OperationStopped(timed_out=True)
+        return _result(dict(status="error", error_code=error.code, message=str(error), retryable=False,
+                            changes_possible=isinstance(params, batch.Batch) and not params.dry_run,
+                            recovery="等待当前 COM 调用和清理完成，检查实际文档。不要自动重放写入。"),
+                       response_format)
+
+
 @mcp.tool(
     name="solidworks_inspect_hole_features",
     title="Inspect SolidWorks Hole Geometry",
@@ -3854,15 +3894,23 @@ def solidworks_create_hole_feature(params: SolidWorksHoleFeatureInput) -> str:
         "openWorldHint": False,
     },
 )
-def solidworks_inspect_hole_features(params: SolidWorksHoleInspectionInput = SolidWorksHoleInspectionInput()) -> str:
-    """Read B-Rep holes, compound segments, slot arcs, and optional hole-position acceptance."""
+async def solidworks_inspect_hole_features(params: SolidWorksHoleInspectionInput = SolidWorksHoleInspectionInput()) -> str:
+    """读取 B-Rep 孔、复合孔段、槽弧和孔位。geometry_scope 可按实体名称和预期孔径限制测量。"""
 
     def op():
-        _sw, model = _active_part_required()
-        measurements = collect_geometry_measurements(model)
+        from scripts.sw_camera import check_active
+        from scripts.sw_inspection import configuration
+        from scripts.sw_review_tools.native import native_reads
+        sw, model = _active_part_required()
+        stamp, config = get_com_member(model, "GetUpdateStamp"), configuration(model)
+        with native_reads(sw):
+            measurements = collect_geometry_measurements(model, geometry_scope=params.geometry_scope)
+        check_active(sw, model)
+        if get_com_member(model, "GetUpdateStamp") != stamp or configuration(model) != config:
+            raise RuntimeError("Part changed during measurement")
         expected = [item.model_dump() for item in params.expected_holes]
         position_checks = None
-        if expected:
+        if expected and not measurements["errors"]:
             position_checks = validate_hole_positions(
                 measurements,
                 expected,
@@ -3870,13 +3918,14 @@ def solidworks_inspect_hole_features(params: SolidWorksHoleInspectionInput = Sol
                 diameter_tolerance_mm=params.diameter_tolerance_mm,
             )
         return {
-            "status": "ok" if position_checks is None or position_checks["status"] == "pass" else "failed",
+            "status": "ok" if not measurements["errors"] and (
+                position_checks is None or position_checks["status"] == "pass") else "failed",
             "measurements": measurements,
             "position_checks": position_checks,
             "document": _model_summary(model),
         }
 
-    return _run_locked(op, params.response_format)
+    return await _run_geometry(op, params, params.response_format)
 
 
 @mcp.tool(
@@ -4054,9 +4103,6 @@ def read_artifact_resource(artifact_id: str) -> bytes:
     return data
 
 
-import batch
-
-
 class ExtrudeStep(SolidWorksSketchOnPlaneInput):
     model_config = ConfigDict(allow_inf_nan=False)
     op: Literal["sketch_and_extrude"]
@@ -4086,12 +4132,12 @@ class PlanInput(batch.Batch):
                           Field(discriminator="op")]] = Field(min_length=1, max_length=128)
 
 
-def _plan(params):
+async def _plan(params):
     def extrude(model, step):
         return _sketch_and_extrude(model, step, require_definition=step.fully_define)
 
-    return _run_locked(lambda: batch.run(params, extrude, _pattern, _set_component_fixed),
-                       ResponseFormat.JSON)
+    return await _run_geometry(lambda: batch.run(params, extrude, _pattern, _set_component_fixed),
+                               params, ResponseFormat.JSON)
 
 
 @mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
@@ -4101,21 +4147,21 @@ def sw_model_snapshot(params: batch.Snapshot) -> str:
 
 
 @mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False})
-def sw_verify_geometry(params: batch.Verification) -> str:
-    """自动验收原生几何、约束、尺寸、PCB 焊孔轴线、针脚对应、座面高度和插入方向。可选干涉检测可能触发保存提示，不主动保存。"""
-    return _plan(params)
+async def sw_verify_geometry(params: batch.Verification) -> str:
+    """验收几何、约束、尺寸、PCB 焊孔、针脚、座面和插入方向。geometry_scope 可限定实体和孔径。可选干涉可能触发保存提示，不主动保存。"""
+    return await _plan(params)
 
 
 @mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False})
-def sw_place_components(params: batch.PlacementBatch) -> str:
+async def sw_place_components(params: batch.PlacementBatch) -> str:
     """批量插入或定位装配组件。完整旋转矩阵、平移和坐标系对齐。先 dry_run 再提交 plan_digest，重建回读，不保存。"""
-    return _plan(params)
+    return await _plan(params)
 
 
 @mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False})
-def sw_execute_plan(params: PlanInput) -> str:
+async def sw_execute_plan(params: PlanInput) -> str:
     """批量建模计划。改尺寸、草图拉伸、阵列或装配定位。用 $alias 引用种子。先 dry_run 再提交 plan_digest，不保存。"""
-    return _plan(params)
+    return await _plan(params)
 
 
 from scripts.sw_native_wire import register_tools as _register_native_wire_tools

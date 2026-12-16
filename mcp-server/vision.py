@@ -36,8 +36,8 @@ def solidworks_parametric_review() -> str:
 
 def _worker(action, **options):
     # COM may stall before PrintWindow, e.g. while a modal dialog is open.
-    # Dialogs must remain observable when the COM server is waiting for input.
-    slot = _dialog_slot if action == "dialogs" else _slot
+    # OS window enumeration needs no COM and remains available during a scan.
+    slot = _dialog_slot if action in {"windows", "dialogs"} else _slot
     if not slot.acquire(blocking=False):
         raise ToolError("上一次 SolidWorks 观察仍在进行，请稍后重试")
     try:
