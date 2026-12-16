@@ -102,7 +102,8 @@ def _attach(pid):
         if name in (f"SolidWorks_PID_{pid}", f"!SolidWorks_PID_{pid}"):
             # Wrap a running IDispatch only. Dispatch with a ProgID could launch CAD.
             return Dispatch(table.GetObject(entry).QueryInterface(pythoncom.IID_IDispatch))
-    raise RuntimeError("无法连接已运行的 SolidWorks，请确认其已就绪且与客户端权限一致")
+    from .sw_connect import attach_existing_by_pid
+    return attach_existing_by_pid(pid)
 
 
 def active_document(process_id=None, expected_title=None):

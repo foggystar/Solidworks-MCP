@@ -276,6 +276,32 @@ def _attach_existing_with_pid_check(before, requested_version):
     return candidate
 
 
+def attach_existing_by_pid(pid):
+    """PID moniker missing. Never enter the normal new-instance launch path."""
+    with _LaunchGuard():
+        before = solidworks_processes()
+        year = (before or {}).get(pid)
+        if year is None:
+            raise SolidWorksConnectionError("SW_FALLBACK_IDENTITY_UNKNOWN", "attach",
+                                            f"无法确认目标 PID {pid} 的运行状态或版本")
+        try:
+            app = win32com_client.GetActiveObject(_prog_id_for_version(year))
+        except pythoncom.com_error as exc:
+            if exc.hresult != -2147221021:  # MK_E_UNAVAILABLE
+                raise
+            if os.environ.get("SW_ATTACH_EXISTING_DISPATCH") != "1":
+                raise SolidWorksConnectionError(
+                    "SW_INSTANCE_NOT_READY", "attach",
+                    f"ROT 未找到 SolidWorks_PID_{pid}，且 {year} 活动对象不可用。"
+                    "请核对桌面会话与权限；已阻止可能启动新实例的 Dispatch 回退。"
+                ) from exc
+            return _attach_existing_with_pid_check(before, year)
+        if int(get_com_member(app, "GetProcessID")) != pid or get_sw_version(app)["year"] != year:
+            raise SolidWorksConnectionError("SW_ACTIVE_OBJECT_MISMATCH", "attach",
+                                            "活动对象与目标 PID 或版本不符，已停止操作")
+        return app
+
+
 def connect_solidworks(version=None, wait_seconds=5, visible=True, return_metadata=False):
     """
     连接到 SolidWorks 实例。
