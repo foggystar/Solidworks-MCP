@@ -1,6 +1,7 @@
 """Read native design evidence. No rebuild, document activation or model writes."""
 import re
 
+from .sw_cancellation import OperationStopped
 from .sw_live_preview import get_com_member as read, _same_document
 from .sw_review_tools.native import features, kind as feature_type, optional
 
@@ -76,18 +77,29 @@ def audit_model(model, tree, health, visit=None):
             except Exception as exc:
                 errors.append(f"sketch {name}: {str(exc)[:120]}")
             sketches.append(dict(name=name, state=status, fix_count=fixes))
-    equations, variables, unused = [], [], []
+    equations, variables, unused, equation_warnings = [], [], [], []
     try:
         equations, variables, unused = _parameters(model)
         disabled_count = optional(read(model, "GetEquationMgr"), "GetDisabledEquationCount")
         if disabled_count is not None and disabled_count != sum(bool(e.get("disabled")) for e in equations):
-            errors.append("equations: 禁用标记与总数冲突，变量启用与引用关系待确认")
+            # SW 2024 can flag an active dimension equation as disabled even after
+            # re-opening a part. Keep both sources visible and never infer its state.
+            if disabled_count == 0:
+                from .sw_equations import confirm_lengths
+                confirm_lengths(model)
+                equation_warnings.append(dict(code="SW_EQUATION_FLAGS_CONFLICT", disabled_count=disabled_count,
+                    flagged=[i for i, eq in enumerate(equations) if eq.get("disabled")],
+                    message="禁用标记与总数冲突，启用状态待确认。已核对表达式、方程求值与实际尺寸。"))
+            else:
+                errors.append("equations: 禁用标记与总数冲突，变量启用与引用关系待确认")
+    except OperationStopped:
+        raise
     except Exception as exc:
         errors.append("equations: " + str(exc)[:180])
     rebuild = read(read(model, "Extension"), "NeedsRebuild2")
     units = {1: "CGS", 2: "MKS", 3: "IPS", 4: "custom", 5: "MMGS"}.get(
         read(model, "GetUserPreferenceIntegerValue", 263, default=None), "unknown")
-    review = (not features or issues or defaults or unused or not variables or rebuild != 0
+    review = (not features or equation_warnings or issues or defaults or unused or not variables or rebuild != 0
               or units != "MMGS" or any(s["state"] != "fully" or s["fix_count"] for s in sketches))
     pending = ["save_reload_references", "force_rebuild", "origin_and_layout", "parameter_regression",
                "feature_intent_and_references", "manufacturing_fit"]
@@ -100,7 +112,8 @@ def audit_model(model, tree, health, visit=None):
     return dict(title=read(model, "GetTitle"), unit_system=units, units=actual, needs_rebuild=rebuild,
                 status="incomplete" if errors else "review" if review else "checks_passed",
                 feature_count=len(features), feature_issues=issues, default_names=defaults,
-                sketches=sketches, equations=equations, globals=variables, unused_globals=unused,
+                sketches=sketches, equations=equations, globals=variables, unused_globals=unused if not equation_warnings else None,
+                equation_warnings=equation_warnings,
                 errors=errors, delivery_verified=False, pending_checks=pending,
                 features=[dict(name=n, type=t, health=h) for (n, t), h in features.items()])
 

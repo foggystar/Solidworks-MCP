@@ -204,7 +204,8 @@ def classify(tool_name: str, arguments: Any = None) -> tuple[Effect, str]:
         if not isinstance(params, dict):
             return Effect.UNKNOWN, "缺少计划参数"
         if tool_name == "sw_execute_plan":
-            allowed = {"update_dimension": "solidworks_update_dimension", "pattern": "solidworks_pattern",
+            allowed = {"sketch_relations": "sw_execute_plan", "set_equations": "sw_execute_plan",
+                       "update_dimension": "solidworks_update_dimension", "pattern": "solidworks_pattern",
                        "sketch_and_extrude": "solidworks_sketch_and_extrude", "place_components": "sw_place_components"}
             steps = params.get("steps")
             if not isinstance(steps, list) or not steps or any(

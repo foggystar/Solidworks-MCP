@@ -62,6 +62,7 @@ from operation_mode import INSTRUCTIONS, SessionMCP, cad_slot  # noqa: E402
 from scripts.sw_com import CommandRestoreError, command_batch  # noqa: E402
 from scripts.sw_cancellation import OperationStopped, checkpoint, operation_budget  # noqa: E402
 import batch  # noqa: E402
+from scripts import sw_equations, sw_profile  # noqa: E402
 
 
 pythoncom = None
@@ -652,7 +653,7 @@ class SolidWorksSketchOnPlaneInput(BaseInput):
     """Input for sketching on a plane and creating a boss extrude."""
 
     plane_name: str = Field(default="Front Plane", description="Sketch plane, English or Chinese name.")
-    shape: Literal["circle", "rectangle", "corner_rectangle", "slot", "polygon"] = Field(
+    shape: Literal["circle", "rectangle", "corner_rectangle", "slot", "polygon", "profile"] = Field(
         default="circle", description="Profile shape to draw."
     )
     center_x_mm: float = Field(default=0.0, description="Profile center X on the sketch plane, mm.")
@@ -674,7 +675,17 @@ class SolidWorksSketchOnPlaneInput(BaseInput):
         default=False,
         description="Fully define the sketch and return its driving dimension names for later in-place edits.",
     )
-    feature_name: Optional[str] = Field(default=None, max_length=120)
+    feature_name: sw_profile.TreeName | None = Field(None, description="Native feature tree name, independent of alias.")
+    sketch_name: sw_profile.TreeName | None = Field(None, description="Native name for the new sketch.")
+    profile: sw_profile.Profile | None = Field(None, description="Named lines, circles and relations for shape=profile.")
+
+    @model_validator(mode="after")
+    def validate_custom_profile(self):
+        if (self.shape == "profile") != (self.profile is not None):
+            raise ValueError("Provide profile only and always for shape=profile")
+        if self.feature_name and self.sketch_name and self.feature_name.casefold() == self.sketch_name.casefold():
+            raise ValueError("Sketch and feature names must be distinct")
+        return self
     response_format: ResponseFormat = Field(default=ResponseFormat.JSON, description="Return format.")
 
 
@@ -2537,8 +2548,12 @@ def _sketch_and_extrude(model, params, *, require_definition=False):
     if params.shape == "slot" and params.radius_mm is None:
         raise ValueError("shape='slot' requires radius_mm (slot half-width).")
 
+    sw_profile.reserve_names(model, params, set())
+    relation_evidence = None
     with sketch(model, params.plane_name) as sketch_ref:
-        if params.shape == "circle":
+        if params.shape == "profile":
+            relation_evidence = sw_profile.draw_profile(model, params.profile)
+        elif params.shape == "circle":
             sketch_circle(model, mm(params.center_x_mm), mm(params.center_y_mm), mm(params.radius_mm))
         elif params.shape == "rectangle":
             sketch_rectangle(model, mm(params.center_x_mm), mm(params.center_y_mm),
@@ -2584,18 +2599,29 @@ def _sketch_and_extrude(model, params, *, require_definition=False):
             ),
         }
 
-    feature_name = get_com_member(feature, "Name")
+    sketch_name = sw_profile.name_sketch(model, sketch_ref, params.sketch_name)
+    feature_name = sw_profile.rename(feature, params.feature_name)
+    if params.feature_name or params.sketch_name or relation_evidence:
+        if not get_com_member(model, "EditRebuild3"):
+            raise RuntimeError("Cannot rebuild named feature")
+        if relation_evidence:
+            sw_profile.verify_sketch(model, sketch_name, relation_evidence)
+        if params.sketch_name and sketch_quality and sketch_quality.get("status") == "pass":
+            from scripts.sw_sketch_quality import inspect_sketch
+            named = get_com_member(model, "FeatureByName", sketch_name)
+            sketch_quality = inspect_sketch(get_com_member(named, "GetSpecificFeature2"))
     return {
         "status": "ok",
         "shape": params.shape,
         "feature_created": True,
         "feature_name": feature_name,
-        "sketch_name": str(sketch_ref),
+        "sketch_name": sketch_name,
+        "relations": relation_evidence,
         "depth_mm": params.depth_mm,
         "operation": "cut" if params.cut else ("midplane" if params.midplane else "boss"),
         "fully_defined": bool(sketch_quality and sketch_quality.get("status") == "pass"),
         "sketch_quality": sketch_quality,
-        "dimensions": list_feature_dimensions(model, str(sketch_ref),
+        "dimensions": list_feature_dimensions(model, sketch_name,
                                               created_feature=getattr(sketch_ref, "feature", None)),
         "feature_dimensions": list_feature_dimensions(model, str(feature_name), created_feature=feature),
         "document": _model_summary(model),
@@ -2813,7 +2839,7 @@ def _pattern(model, params):
     return {
         "status": "ok",
         "feature_created": True,
-        "feature_name": get_com_member(feature, "Name"),
+        "feature_name": sw_profile.rename(feature, getattr(params, "pattern_name", None)),
         "pattern_type": params.pattern_type,
         "count": params.count,
         "seed_feature": params.feature_name,
@@ -4103,22 +4129,21 @@ class ExtrudeStep(SolidWorksSketchOnPlaneInput):
     def complete_profile(self):
         required = {"circle": ("radius_mm",), "rectangle": ("width_mm", "height_mm"),
                     "corner_rectangle": ("corner_x2_mm", "corner_y2_mm"),
-                    "slot": ("slot_end_x_mm", "slot_end_y_mm", "radius_mm"), "polygon": ("radius_mm",)}
+                    "slot": ("slot_end_x_mm", "slot_end_y_mm", "radius_mm"), "polygon": ("radius_mm",), "profile": ("profile",)}
         if any(getattr(self, k) is None for k in required[self.shape]):
             raise ValueError("Incomplete profile dimensions")
-        if self.feature_name is not None:
-            raise ValueError("Use alias to reference a new feature")
         return self
 
 
 class PatternStep(SolidWorksPatternInput):
     model_config = ConfigDict(allow_inf_nan=False)
     op: Literal["pattern"]
+    pattern_name: sw_profile.TreeName | None = Field(None, description="Native name of the new pattern.")
     alias: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
 
 
 class PlanInput(batch.Batch):
-    steps: list[Annotated[ExtrudeStep | PatternStep | batch.DimensionStep | batch.PlaceStep,
+    steps: list[Annotated[ExtrudeStep | PatternStep | sw_profile.RelationStep | sw_equations.EquationStep | batch.DimensionStep | batch.PlaceStep,
                           Field(discriminator="op")]] = Field(min_length=1, max_length=128)
 
 
@@ -4150,7 +4175,7 @@ async def sw_place_components(params: batch.PlacementBatch) -> str:
 
 @mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False})
 async def sw_execute_plan(params: PlanInput) -> str:
-    """批量建模计划。改尺寸、草图拉伸、阵列或装配定位。用 $alias 引用种子。先 dry_run 再提交 plan_digest，不保存。"""
+    """批量建模计划。草图拉伸与特征命名、草图几何关系 sketch_relations、全局变量与方程式 set_equations、改尺寸、阵列或装配定位。先 dry_run 再提交 plan_digest，不保存。"""
     return await _plan(params)
 
 

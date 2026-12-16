@@ -19,6 +19,7 @@ description: 用户要通过 SolidWorks MCP 观察已有窗口、演示建模步
 - 优先用 `sw_project_audit` 的 `fields` 一次读齐项目所需的特征、草图、尺寸、包围盒、质量和体积。单个活动模型用 `sw_model_snapshot`。复用同一配置和更新戳的结果，按异常项补查。精确孔轴用 `solidworks_inspect_hole_features`。
 - 写入前先算好尺寸、坐标系、依赖和验收条件。已保存零件的连续改尺寸、草图拉伸和阵列用 `sw_execute_plan`。装配定位用 `sw_place_components`。传快照返回的 `target`，预检后核对影响范围，按用户授权提交原计划及 `plan_digest`。仅在展示关键节点、目标变化或需要新画面时重新截图。
 - 核查执行结果里的重建与验收证据。独立复查用 `sw_verify_geometry`。连接器要核对 Pin 1、针序、安装方向和座面。不得用无干涉替代针孔检查。查看[参数示例和限制](../../batch-modeling.md)。
+- 使用 [1.4.0 原生建模计划](../../native-plan.md)时，用 `feature_name` 和 `sketch_name` 命名新拉伸和草图，`alias` 只供计划引用。新轮廓用 `shape=profile` 和 `profile.relations`，已有草图先用 `sw_sketch_inspect` 核实对象名称，再用 `sketch_relations`。单配置毫米零件将全局变量和尺寸绑定合并至最后一步 `set_equations`，核对尺寸实际值与方程警告。不要自动替换已有方程。
 - 大型 PCB 先核对基材实体名，在 `params.geometry_scope.body_names` 指定准确名称，孔径已知时补充 `expected_hole_diameters_mm`。同板连接器合并到一次 `checks.interfaces`，分别填写座面偏移。检查 `board_measurements` 与逐针结果。超时或取消后用 `sw_windows` 核对实例，等待清理，写入前重新读取快照。
 - 干涉检查直接使用当前装配体，默认按标准选项检测。用户要求沿用当前设置时用 `current_settings`。报告保存标记变化，不主动保存或清除标记。严格保护原件的审查请用隔离副本或跳过干涉并说明。
 - 连接异常时用 `solidworks_health_check` 的 `probe_channels=true` 区分被动查找与已绑定通道。多个同版本实例须按 PID 选定，详见[连接策略](../../mcp.md#选择-solidworks-实例)。执行超时或部分完成时先检查现场，禁止盲目重放。工具不可用时按需改用已有单项工具，避免自行改插件配置。

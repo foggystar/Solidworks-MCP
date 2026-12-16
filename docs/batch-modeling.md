@@ -1,10 +1,12 @@
-# 1.3.0 批量建模与装配验收
+# 1.4.0 批量建模与装配验收
+
+[原生草图、特征命名与方程式](native-plan.md)包含新建轮廓、补充几何关系和全局变量联动的完整步骤。
 
 ## 试用顺序
 
 先在隔离副本上试用，检查外部引用是否仍指向原件。模型无需保存结果即可验收。批处理会修改内存中的文档，不提供事务回滚。
 
-1. 在新会话查询 `sw_operation_mode`，用 `sw_windows` 和 `sw_see` 核对现场。查询 `solidworks_health_check` 的 `checks.plugin_version` 确认是 1.3.0。需要诊断时传 `probe_channels=true` 和现有 PID。保持 `start_solidworks=false`，三个被动探针都不通过 ProgID 创建实例。主探针查询标准活动对象，视觉探针在子进程中查 PID 和版本活动对象，原生探针实际加载 C# 桥并核对 PID。
+1. 在新会话查询 `sw_operation_mode`，用 `sw_windows` 和 `sw_see` 核对现场。查询 `solidworks_health_check` 的 `checks.plugin_version` 确认是 1.4.0。需要诊断时传 `probe_channels=true` 和现有 PID。保持 `start_solidworks=false`，三个被动探针都不通过 ProgID 创建实例。主探针查询标准活动对象，视觉探针在子进程中查 PID 和版本活动对象，原生探针实际加载 C# 桥并核对 PID。
 2. `sw_model_snapshot` 一次取回指定证据和 `target`。未落盘文件只返回报告。写入需要本机已保存的活动零件或装配、正确的配置与更新戳、空选择集，并退出草图和关联编辑。准备好计划后再发给服务。
 3. 用 `sw_execute_plan` 或 `sw_place_components` 预检。默认 `dry_run=true`，`ready` 仅说明前置条件通过。核对目标、修改范围、位姿和各步骤。按用户授权原样提交计划，仅改 `dry_run=false` 并附上 `plan_digest`。摘要绑定计划和预检证据，审批仍由原网关执行。严格模式按 `sw_describe_tool` 的要求在 `sw_call_tool` 外层另传 `document_target`，其中仅含相同的 `process_id` 和 `path`。
 4. 区分工具执行错误和不符合设计要求。执行异常为 `isError=true`，已完成检查但超差为 `status=failed`。遇到超时、部分完成或 `uncertain`，先看现场和更新后的快照，检查是否留在草图状态。不要自动重试整批。保存、删除、更改配合或解除固定均不在计划白名单里。
@@ -59,7 +61,7 @@
 }
 ```
 
-每批 1–128 步，只处理当前配置。连续线性改尺寸合并重建，重建后逐一核对。轮廓支持圆、矩形、角点矩形、槽和正多边形，默认要求完全定义。若明确允许欠定义，可设置步骤 `fully_define=false`。阵列引用已有特征名或前一步的 `$alias`，圆周阵列需要现有命名轴。别名只在本计划中有效。
+每批 1–128 步，只处理当前配置。连续线性改尺寸合并重建，重建后逐一核对。轮廓支持圆、矩形、角点矩形、槽、正多边形以及自定义直线和圆组合，默认要求完全定义。若明确允许欠定义，可设置步骤 `fully_define=false`。阵列引用已有特征名或前一步的 `$alias`，圆周阵列需要现有命名轴。别名只在本计划中有效。
 
 独立验收可用 `checks.dimensions` 按 `name`、`value_mm`、`tolerance_mm` 复查线性尺寸，可同时传 `volume_mm3` 和 `volume_tolerance_mm3` 核对体积。特征错误、未知健康状态、未完成重建和检查异常不会被当作通过。
 

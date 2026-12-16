@@ -8,6 +8,7 @@ from document_identity import DocumentIdentity, has_bound_document, verify_bound
 from policy import canonical_digest
 from scripts.sw_poses import Interface, Name, Placement, Strict
 from scripts.sw_cancellation import OperationStopped, checkpoint
+from scripts import sw_equations, sw_profile
 from scripts.sw_com import CommandRestoreError, command_batch
 
 
@@ -176,6 +177,8 @@ def verify(model, checks, requested=None, geometry_scope=None, *, sw=None):
         ok = abs(actual-d.value_mm) <= d.tolerance_mm
         result["dimensions"].append(dict(**d.model_dump(), actual_mm=actual, passed=ok))
         passed &= ok
+    if report.get("equation_warnings"):
+        result["equation_warnings"] = report["equation_warnings"]
     if checks.body_count is not None:
         actual = len(read(model, "GetBodies2", 0, False) or ())
         result["body_count"] = actual
@@ -215,7 +218,7 @@ def prepare(sw, model, params):
                 raise ValueError("Use an exact existing component or $alias from placements")
     # This preflight is read-only. Never reuse its evidence across execution or rebuild.
     values = {name: linear(model, name) for name in dict.fromkeys(d.name for d in checks.dimensions)}
-    planes = set()
+    planes, reserved, edited, extrusions = set(), set(), set(), set()
     aliases, dims, rows = set(), set(), []
     for step in getattr(params, "steps", ()):
         checkpoint()
@@ -233,6 +236,18 @@ def prepare(sw, model, params):
             before = values[step.name] if step.name in values else linear(model, step.name)
             rows.append(dict(before_mm=before))
             continue
+        if step.op == "set_equations":
+            if len(rows) + 1 != len(params.steps):
+                raise ValueError("Group all variables and bindings into one final set_equations step")
+            rows.append(sw_equations.prepare(model, step, extrusions, dims))
+            continue
+        if step.op == "sketch_relations":
+            if step.sketch_name in edited:
+                raise ValueError("Group all relations for one existing sketch in a single step")
+            edited.add(step.sketch_name)
+            rows.append(sw_profile.prepare_relations(model, step))
+            continue
+        sw_profile.reserve_names(model, step, reserved)
         if step.op == "sketch_and_extrude":
             if step.plane_name not in planes and not any(
                 (feature := read(model, "FeatureByName", name)) is not None
@@ -241,6 +256,7 @@ def prepare(sw, model, params):
             ):
                 raise ValueError("Unknown plane: " + step.plane_name)
             planes.add(step.plane_name)
+            extrusions.add(step.alias)
         elif step.op == "pattern":
             if step.feature_name.startswith("$"):
                 if step.feature_name[1:] not in aliases:
@@ -255,7 +271,13 @@ def prepare(sw, model, params):
         if step.alias in aliases:
             raise ValueError("Duplicate alias")
         aliases.add(step.alias)
-        rows.append(dict(alias=step.alias))
+        entry = dict(alias=step.alias)
+        for field in (("feature_name", "sketch_name") if step.op == "sketch_and_extrude" else ("pattern_name",)):
+            if getattr(step, field, None):
+                entry[field] = getattr(step, field)
+        if getattr(step, "profile", None):
+            entry.update(entities=len(step.profile.entities), relations=len(step.profile.relations))
+        rows.append(entry)
     return rows
 
 
@@ -328,7 +350,7 @@ def _run_bound(params, extrude, pattern, fix, sw, model, identity):
                     pending=["solver", "rebuild", "final_geometry"])
     if digest != params.plan_digest:
         raise ValueError("Plan or preflight evidence changed, repeat dry run")
-    aliases, done, requested = {}, [], []
+    aliases, done, requested, created = {}, [], [], {}
     clean_selection = any(s.op != "update_dimension" for s in steps)
     outcome = dict(plan_digest=digest, steps=done, save_requested=False, retryable=False)
     stage = "execution"
@@ -353,6 +375,11 @@ def _run_bound(params, extrude, pattern, fix, sw, model, identity):
                 if not data["success"]:
                     raise RuntimeError("Dimension update rejected")
                 requested.append(DimensionCheck(name=step.name, value_mm=step.value_mm, tolerance_mm=1e-6))
+            elif step.op == "set_equations":
+                row["result"] = {}
+                sw_equations.apply(model, prepared[i], created, guard, row["result"])
+            elif step.op == "sketch_relations":
+                row["result"] = sw_profile.edit_relations(model, step, prepared[i])
             elif step.op == "place_components":
                 place(sw, model, prepared[i], guard, fix, row)
             else:
@@ -367,18 +394,34 @@ def _run_bound(params, extrude, pattern, fix, sw, model, identity):
                 if data["status"] != "ok" or not data.get("feature_name"):
                     raise RuntimeError("Feature creation failed")
                 aliases[step.alias] = data["feature_name"]
+                created[step.alias] = data
                 if step.op == "sketch_and_extrude" and step.fully_define and not data["fully_defined"]:
                     raise RuntimeError("Sketch did not fully define")
             if i+1 == len(steps) or step.op != "update_dimension" or steps[i+1].op != "update_dimension":
                 rebuild()
             row.update(status="applied", elapsed_ms=round((monotonic()-started)*1000))
         stage = "verification"
+        stamp = read(model, "GetUpdateStamp")
+        for step, row in zip(steps, done):
+            checkpoint()
+            data = row.get("result", {})
+            if step.op == "set_equations":
+                sw_equations.verify(model, data)
+            elif step.op == "sketch_relations":
+                sw_profile.verify_sketch(model, step.sketch_name, data)
+            elif step.op in {"sketch_and_extrude", "pattern"}:
+                if data.get("relations"):
+                    sw_profile.verify_sketch(model, data["sketch_name"], data["relations"])
+                fields = ("feature_name", "sketch_name") if step.op == "sketch_and_extrude" else ("pattern_name",)
+                for field in fields:
+                    name = getattr(step, field)
+                    if name and read(read(model, "FeatureByName", name), "Name") != name:
+                        raise RuntimeError("Missing named feature after rebuild: " + name)
         placement_ok = True
         if steps[0].op == "place_components":
             placement_ok = check_placement(model, prepared[0], done[0],
                                            params.position_tolerance_mm, params.rotation_tolerance_deg)
             aliases.update({"$" + r["alias"]: r["instance"] for r in done[0]["placements"] if r["alias"]})
-        stamp = read(model, "GetUpdateStamp")
         checks = params.checks.model_copy(deep=True)
         for spec in checks.interfaces:
             spec.instance = aliases.get(spec.instance, spec.instance)

@@ -25,7 +25,7 @@ def main():
     parser.add_argument("--samples", type=int, choices=range(1, 11), default=3)
     parser.add_argument("--year", type=int, default=2024)
     parser.add_argument("--assembly-case", type=Path, help="Optional local JSON with placements, checks and geometry_scope")
-    parser.add_argument("--only", choices=("part", "assembly"))
+    parser.add_argument("--only", choices=("part", "assembly", "parametric"))
     args = parser.parse_args()
     source = args.source.resolve(strict=True)
     sys.path[:0] = [str(source / "mcp-server"), str(source)]
@@ -113,6 +113,64 @@ def main():
                 and abs(report["volume_mm3"] - volume) < .001, snap)
         evidence.append(dict(bodies=3, dimensions=[values[n] for n in dims], volume_mm3=mass["volume_mm3"]))
 
+    async def parametric():
+        """Use an intentionally open sketch for the edit case and a fully defined one for depth lookup."""
+        from scripts.sw_connect import open_document
+        from scripts.sw_review_tools.native import find_feature, sketch_info
+
+        def reopen():
+            nonlocal model
+            target()
+            require(save_document(model, str(path)), "Cannot save test part")
+            read(sw, "CloseDoc", read(model, "GetTitle"))
+            check_owner()
+            require(read(sw, "GetDocumentCount") == 0, "Unexpected open document")
+            model = open_document(sw, str(path), silent=True, raise_on_error=True)
+            target()
+
+        async def execute(label, *steps):
+            return await plan(label, server.sw_execute_plan, server.PlanInput, steps=list(steps))
+
+        def check_mm(name, expected):
+            value = read(read(model, "Parameter", name), "SystemValue") * 1000
+            require(abs(value - expected) < 1e-6, (name, value, expected))
+
+        posts = dict(op="sketch_and_extrude", alias="posts", shape="profile", sketch_name="双柱截面",
+                     feature_name="双柱主体", depth_mm=5, fully_define=False, profile=dict(
+                         entities=[dict(kind="circle", id="a", center_mm=[-10, 0], radius_mm=3),
+                                   dict(kind="circle", id="b", center_mm=[10, 1], radius_mm=3.5),
+                                   dict(kind="line", id="guide", start_mm=[0, -10], end_mm=[3, 10], construction=True)],
+                         relations=[dict(kind="equal", entities=["a", "b"]),
+                                    dict(kind="vertical", entities=["guide"])]))
+        equations = dict(op="set_equations", variables=[dict(name="壁厚", value_mm=4), dict(name="凸出量", value_mm=1)],
+                         bindings=[dict(dimension="$posts.depth", expression='"壁厚" * 2 + "凸出量"')])
+        result = await execute("profile", posts, equations)
+        require(result["aliases"]["posts"] == "双柱主体", result)
+        names = result["steps"][0]["result"]["relations"]["entities"]
+        symmetric = dict(kind="symmetric", entities=[names["a"] + ".center", names["b"] + ".center", names["guide"]])
+        await execute("existing", dict(op="sketch_relations", sketch_name="双柱截面", relations=[symmetric]))
+        reopen()
+        info = sketch_info(find_feature(model, "双柱截面"))
+        require(all(info["relations"].get(k) == 1 for k in ("equal_length", "symmetric", "vertical")), info)
+        check_mm("D1@双柱主体", 9)
+        changed = await execute("change", dict(op="set_equations", variables=[
+            dict(name="壁厚", value_mm=6, replace=True)]))
+        require(changed["steps"][0]["result"]["dependents"][0]["verified"], changed)
+        check_mm("D1@双柱主体", 13)
+        seat = dict(op="sketch_and_extrude", alias="seat", shape="circle", radius_mm=2,
+                    center_x_mm=34, center_y_mm=7, depth_mm=5, feature_name="定位柱", sketch_name="定位柱截面")
+        updated = dict(op="set_equations", bindings=[dict(dimension="$seat.depth", expression='"壁厚" + 0.5mm'),
+                       dict(dimension="D1@双柱主体", expression='"壁厚" * 2 + 2mm', replace=True)])
+        result = await execute("bind_two", seat, updated)
+        quality = result["steps"][0]["result"]["sketch_quality"]
+        require(quality["dimension_names"] and all(n.endswith("@定位柱截面") for n in quality["dimension_names"]), quality)
+        reopen()
+        require(sketch_info(find_feature(model, "定位柱截面"))["state"] == "fully", "Lost sketch definition")
+        check_mm("D1@双柱主体", 14)
+        check_mm("D1@定位柱", 6.5)
+        evidence.append(dict(relations=info["relations"], depth_mm=[9, 13, 14], seat_depth_mm=6.5,
+                             seat_fully_defined=True, reloads=2))
+
     async def assembly():
         rows = []
         for item in case["placements"]:
@@ -158,10 +216,15 @@ def main():
 
     async def run():
         nonlocal model, path
+        scenarios = [("part", part, ".SLDPRT")]
+        if args.only == "parametric":
+            scenarios = [("part", parametric, ".SLDPRT")]
+        elif case and args.only != "part":
+            if args.only == "assembly":
+                scenarios.clear()
+            scenarios.append(("assembly", assembly, ".SLDASM"))
         for i in range(args.samples):
-            for kind, fn, ext in [("part", part, ".SLDPRT"), ("assembly", assembly, ".SLDASM")]:
-                if (args.only and args.only != kind) or (kind == "assembly" and not case):
-                    continue
+            for kind, fn, ext in scenarios:
                 check_owner()
                 require(read(sw, "GetDocumentCount") == 0, "Unexpected open document")
                 path = folder / f"case{i}{ext}"
