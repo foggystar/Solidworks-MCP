@@ -16,10 +16,12 @@ from time import monotonic
 
 try:
     from .sw_cancellation import OperationStopped, checkpoint
+    from .sw_com import command_batch
     from .sw_connect import connect_solidworks, get_com_member, open_document
     from .sw_preflight import import_com_dependencies
 except ImportError:
     from sw_cancellation import OperationStopped, checkpoint
+    from sw_com import command_batch
     from sw_connect import connect_solidworks, get_com_member, open_document
     from sw_preflight import import_com_dependencies
 
@@ -735,24 +737,45 @@ def group_coaxial_hole_segments(segments, position_tolerance_mm=0.05, axis_toler
     @return 带 segment_count、diameters_mm 和 feature_kind 的孔组。
     """
     groups = []
+    # A Z-parallel group's point-to-axis distance depends only on X and Y.
+    # Keep oblique axes in the full search, even for a vertical input segment.
+    cell_size = 2 * position_tolerance_mm
+    vertical = {}
+    other = []
     for segment in segments:
         checkpoint()
         axis = _unit_vector(segment.get("axis") or [])
         origin = segment.get("position_mm") or segment.get("origin_mm") or []
         if axis is None or len(origin) < 3:
             continue
+        cell = None
+        indices = range(len(groups))
+        if cell_size > 0:
+            x, y = float(origin[0]) / cell_size, float(origin[1]) / cell_size
+            if math.isfinite(x) and math.isfinite(y):
+                cx, cy = cell = math.floor(x), math.floor(y)
+                if vertical:
+                    # Preserve first-match order when more than one group fits.
+                    nearby = [idx for i in range(cx-1, cx+2) for j in range(cy-1, cy+2)
+                              for idx in vertical.get((i, j), ())]
+                    indices = sorted(other + nearby)
         matched = None
-        for i, group in enumerate(groups):
+        for i, idx in enumerate(indices):
             if i % 256 == 0:
                 checkpoint()
+            group = groups[idx]
             group_axis = group["axis"]
             parallel = abs(sum(axis[index] * group_axis[index] for index in range(3)))
-            distance = _axis_distance_mm(origin, group["position_mm"], group_axis)
-            if abs(1.0 - parallel) <= axis_tolerance and distance <= position_tolerance_mm:
+            if (abs(1.0 - parallel) <= axis_tolerance and
+                    _axis_distance_mm(origin, group["position_mm"], group_axis) <= position_tolerance_mm):
                 matched = group
                 break
         if matched is None:
             matched = {"position_mm": list(origin[:3]), "axis": axis, "segments": []}
+            if cell is not None and axis[0] == axis[1] == 0.0:
+                vertical.setdefault(cell, []).append(len(groups))
+            else:
+                other.append(len(groups))
             groups.append(matched)
         matched["segments"].append(segment)
 
@@ -977,31 +1000,32 @@ def build_review_report(model, output_dir, basename="review", views=None, expect
     preview_paths = save_review_previews(model, output_dir, basename=basename, views=views, sw=sw)
     previews = [inspect_bmp_preview(path) for path in preview_paths]
     expected = [_file_info(path) for path in (expected_outputs or [])]
-    summary = collect_model_summary(model)
-    geometry = collect_geometry_measurements(model)
-    interference = None
-    drawing_structure = None
-    drawing_layout = None
-    if summary.get("type") == 2:
-        try:
-            from .sw_assembly import get_interference_detection
-        except ImportError:
-            from sw_assembly import get_interference_detection
-        interference = get_interference_detection(model)
-    elif summary.get("type") == 3:
-        try:
-            from .sw_drawing import inspect_drawing_structure
-        except ImportError:
-            from sw_drawing import inspect_drawing_structure
-        drawing_structure = inspect_drawing_structure(model)
-        drawing_layout = review_drawing_layout(drawing_structure)
-    sketch_quality = None
-    if summary.get("type") == 1:
-        try:
-            from .sw_sketch_quality import inspect_model_sketches
-        except ImportError:
-            from sw_sketch_quality import inspect_model_sketches
-        sketch_quality = inspect_model_sketches(model)
+    with command_batch(sw):
+        summary = collect_model_summary(model)
+        geometry = collect_geometry_measurements(model)
+        interference = None
+        drawing_structure = None
+        drawing_layout = None
+        if summary.get("type") == 2:
+            try:
+                from .sw_assembly import get_interference_detection
+            except ImportError:
+                from sw_assembly import get_interference_detection
+            interference = get_interference_detection(model)
+        elif summary.get("type") == 3:
+            try:
+                from .sw_drawing import inspect_drawing_structure
+            except ImportError:
+                from sw_drawing import inspect_drawing_structure
+            drawing_structure = inspect_drawing_structure(model)
+            drawing_layout = review_drawing_layout(drawing_structure)
+        sketch_quality = None
+        if summary.get("type") == 1:
+            try:
+                from .sw_sketch_quality import inspect_model_sketches
+            except ImportError:
+                from sw_sketch_quality import inspect_model_sketches
+            sketch_quality = inspect_model_sketches(model)
 
     checks = {
         "rebuild_succeeded": rebuild_ok,

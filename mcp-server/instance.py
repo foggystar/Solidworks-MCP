@@ -83,13 +83,17 @@ def vision_reference(action, options):
         yield None
         return
     from scripts.sw_binding import pythoncom, worker_reference
+    from scripts.sw_com import command_batch
     pythoncom.CoInitialize()
     sw = None
     try:
         sw = binding.application(options.get("process_id"))
         options["process_id"] = binding.pid
         with worker_reference(sw, binding.info) as ref:
-            yield ref
+            # These children have a hard subprocess timeout. The parent must
+            # own restoration even when a worker is terminated during a scan.
+            with command_batch(sw if action in {"audit", "snapshot"} else None):
+                yield ref
     finally:
         del sw
         pythoncom.CoUninitialize()

@@ -9,6 +9,7 @@ from time import monotonic
 from uuid import uuid4
 
 from ..sw_camera import check_active
+from ..sw_com import CommandRestoreError
 from ..sw_inspection import configuration, inspect_model
 from ..sw_live_preview import _same_document, get_com_member as read
 from .native import dimensions, end_conditions, native_reads, optional, SKETCH
@@ -299,7 +300,7 @@ def run_files(sw, action, visible, deadline, **options):
                     reports.append(report)
                 else:
                     reports.append(dict(path=str(path.relative_to(root)), source=source, **summary(report)))
-        except StopReview:
+        except (StopReview, CommandRestoreError):
             raise
         except Exception as exc:
             if action == "compare_models":

@@ -78,8 +78,10 @@ def invoke_native(sw, target, action, *, binding=None, **values):
         if binding is None:
             return run_bridge(payload)
         from scripts.sw_binding import worker_reference
+        from scripts.sw_com import command_batch
         with worker_reference(sw, binding.info) as reference:
-            return run_bridge(dict(payload, **reference))
+            with command_batch(sw if action == "inspect" else None):
+                return run_bridge(dict(payload, **reference))
     except RuntimeError as exc:
         if action != "inspect" or "Requestedprocessunavailable" not in "".join(str(exc).split()):
             raise

@@ -122,6 +122,7 @@ class _LaunchGuard:
 
 
 _MEMBER_UNSET = object()
+_DISPATCH_TYPES = (win32com_client.dynamic.CDispatch, win32com_client.DispatchBaseClass)
 
 
 def get_com_member(obj, attr_name, *args, default=_MEMBER_UNSET):
@@ -145,6 +146,10 @@ def get_com_member(obj, attr_name, *args, default=_MEMBER_UNSET):
         raise
     if args:
         return member(*args)
+    # A COM object returned by a property can itself be callable. Calling it
+    # would issue a second RPC to DISPID_VALUE, not invoke the original member.
+    if isinstance(member, _DISPATCH_TYPES):
+        return member
     try:
         return member() if callable(member) else member
     except Exception as exc:

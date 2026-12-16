@@ -8,6 +8,7 @@ from document_identity import DocumentIdentity, has_bound_document, verify_bound
 from policy import canonical_digest
 from scripts.sw_poses import Interface, Name, Placement, Strict
 from scripts.sw_cancellation import OperationStopped, checkpoint
+from scripts.sw_com import CommandRestoreError, command_batch
 
 
 class Target(Strict):
@@ -204,6 +205,7 @@ def prepare(sw, model, params):
                  if step.op == "place_components" for placement in step.placements if placement.alias]
     if len(new_names) != len(set(new_names)):
         raise ValueError("Duplicate placement alias")
+    items = None
     if checks.interfaces or checks.interference:
         items = components(model)
         if set(new_names) & items.keys():
@@ -211,15 +213,16 @@ def prepare(sw, model, params):
         for spec in checks.interfaces:
             if not {spec.instance, spec.board_instance} <= (items.keys() | set(new_names)):
                 raise ValueError("Use an exact existing component or $alias from placements")
-    for d in checks.dimensions:
-        linear(model, d.name)
+    # This preflight is read-only. Never reuse its evidence across execution or rebuild.
+    values = {name: linear(model, name) for name in dict.fromkeys(d.name for d in checks.dimensions)}
+    planes = set()
     aliases, dims, rows = set(), set(), []
     for step in getattr(params, "steps", ()):
         checkpoint()
         if step.op == "place_components":
             if len(params.steps) != 1:
                 raise ValueError("Group all assembly placements in one place_components step")
-            rows.append(prepare_assembly(sw, model, step.placements))
+            rows.append(prepare_assembly(sw, model, step.placements, items=items))
             continue
         if kind != 1:
             raise ValueError("Feature and dimension operations require a part")
@@ -227,13 +230,17 @@ def prepare(sw, model, params):
             if step.name in dims:
                 raise ValueError("Duplicate dimension update")
             dims.add(step.name)
-            rows.append(dict(before_mm=linear(model, step.name)))
+            before = values[step.name] if step.name in values else linear(model, step.name)
+            rows.append(dict(before_mm=before))
             continue
         if step.op == "sketch_and_extrude":
-            if not any((feature := read(model, "FeatureByName", name)) is not None
-                       and read(feature, "GetTypeName2") == "RefPlane"
-                       for name in _get_plane_name_candidates(step.plane_name)):
+            if step.plane_name not in planes and not any(
+                (feature := read(model, "FeatureByName", name)) is not None
+                and read(feature, "GetTypeName2") == "RefPlane"
+                for name in _get_plane_name_candidates(step.plane_name)
+            ):
                 raise ValueError("Unknown plane: " + step.plane_name)
+            planes.add(step.plane_name)
         elif step.op == "pattern":
             if step.feature_name.startswith("$"):
                 if step.feature_name[1:] not in aliases:
@@ -253,14 +260,31 @@ def prepare(sw, model, params):
 
 
 def run(params, extrude, pattern, fix):
+    target = params.target
+    identity = DocumentIdentity.create(target.process_id, target.path)
+    sw, model = connect(target.process_id)
+    result = None
+    try:
+        with command_batch(sw):
+            result = _run_bound(params, extrude, pattern, fix, sw, model, identity)
+    except CommandRestoreError as exc:
+        if result is None:
+            raise
+        # Preserve step evidence if host cleanup failed after writes or cancellation.
+        result.update(status="error", retryable=False, command_restore_error=str(exc),
+                      changes_possible=bool(result.get("steps")),
+                      recovery="Inspect SolidWorks and the document before retrying")
+        result.setdefault("error_code", exc.code)
+    return result
+
+
+def _run_bound(params, extrude, pattern, fix, sw, model, identity):
     from scripts.sw_connect import get_com_member as read
     from scripts.sw_inspection import configuration
     from scripts.sw_camera import check_active
     from scripts.sw_document_data import update_dimension_mm
     from scripts.sw_batch_assembly import place, check_placement
     target = params.target
-    identity = DocumentIdentity.create(target.process_id, target.path)
-    sw, model = connect(target.process_id)
 
     def guard(stamp=False):
         check_active(sw, model)

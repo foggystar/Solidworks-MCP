@@ -1,26 +1,11 @@
 """Read-only extraction from the SolidWorks feature graph, in the active configuration."""
 from collections import Counter
-from contextlib import contextmanager
 from math import degrees
 
+from ..sw_com import command_batch as native_reads
 from ..sw_live_preview import get_com_member as read
 
 SKETCH = {"ProfileFeature", "3DProfileFeature"}
-
-
-@contextmanager
-def native_reads(sw):
-    """Keep long bursts of out-of-process COM reads together. Always restore the host flag."""
-    prior = optional(sw, "CommandInProgress")
-    if prior is False:
-        sw.CommandInProgress = True
-    try:
-        yield
-    finally:
-        if prior is False:
-            sw.CommandInProgress = False
-
-
 SEGMENTS = {0: "line", 1: "arc_or_circle", 2: "ellipse", 3: "spline", 4: "text", 5: "parabola"}
 RELATIONS = {1: "distance", 2: "angle", 3: "radius", 4: "horizontal", 5: "vertical",
              6: "tangent", 7: "parallel", 8: "perpendicular", 9: "coincident", 10: "concentric",

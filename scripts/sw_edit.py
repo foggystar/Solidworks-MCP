@@ -70,12 +70,14 @@ def iter_features(model):
         feature = get_com_member(feature, "GetNextFeature")
 
 
-def feature_dimensions(model, feature, limit=200):
+def feature_dimensions(model, feature, limit=200, *, feature_name=None, feature_type=None, strict=False):
     """@brief 读取单个特征的全部显示尺寸名称与当前值。"""
     entries = []
     try:
         dimension = get_com_member(feature, "GetFirstDisplayDimension")
     except Exception:
+        if strict:
+            raise
         return entries
     while dimension is not None and len(entries) < limit:
         try:
@@ -83,6 +85,10 @@ def feature_dimensions(model, feature, limit=200):
         except Exception:
             name = ""
         if name:
+            if feature_name is None:
+                feature_name = str(get_com_member(feature, "Name") or "")
+            if feature_type is None:
+                feature_type = _feature_type(feature)
             value_mm = None
             try:
                 parameter = model.Parameter(name)
@@ -94,22 +100,34 @@ def feature_dimensions(model, feature, limit=200):
                 {
                     "name": name,
                     "value_mm": value_mm,
-                    "feature": str(get_com_member(feature, "Name") or ""),
-                    "feature_type": _feature_type(feature),
+                    "feature": feature_name,
+                    "feature_type": feature_type,
                 }
             )
         try:
             dimension = get_com_member(feature, "GetNextDisplayDimension", dimension)
         except Exception:
+            if strict:
+                raise
             break
     return entries
 
 
-def list_feature_dimensions(model, feature_name, limit=200):
+def list_feature_dimensions(model, feature_name, limit=200, *, created_feature=None):
     """@brief 仅列出指定特征的尺寸，用于创建后立即返回可编辑参数名。"""
+    # A freshly created boss may own the sketch as a subfeature. Validate its
+    # original reference by exact name and fall back to the tree for stale proxies.
+    try:
+        candidate = created_feature
+        if candidate is None:
+            candidate = get_com_member(model, "FeatureByName", feature_name)
+        if candidate is not None and get_com_member(candidate, "Name") == feature_name:
+            return feature_dimensions(model, candidate, limit=limit, feature_name=feature_name, strict=True)
+    except Exception:
+        pass
     for feature in iter_features(model):
         if str(get_com_member(feature, "Name") or "") == feature_name:
-            return feature_dimensions(model, feature, limit=limit)
+            return feature_dimensions(model, feature, limit=limit, feature_name=feature_name)
     return []
 
 
@@ -120,9 +138,10 @@ def list_dimensions(model, limit=200):
     seen = set()
     truncated = False
     for feature in iter_features(model):
-        if _feature_type(feature) in _FOLDER_TYPES:
+        kind = _feature_type(feature)
+        if kind in _FOLDER_TYPES:
             continue
-        for entry in feature_dimensions(model, feature, limit=limit):
+        for entry in feature_dimensions(model, feature, limit=limit, feature_type=kind):
             if entry["name"] in seen:
                 continue
             if len(dimensions) >= limit:

@@ -61,8 +61,8 @@ def pose_for(item, items):
 
 def checked_transform(sw, pose):
     """Catch unit/rotation-layout errors before the first assembly write."""
-    matrix = create_math_transform(sw, pose.sw_data())
     utility = read(sw, "GetMathUtility")
+    matrix = create_math_transform(sw, pose.sw_data(), utility=utility)
     if hasattr(utility, "_FlagAsMethod"):
         utility._FlagAsMethod("CreatePoint")
     for p in (ZERO, *I):
@@ -74,8 +74,9 @@ def checked_transform(sw, pose):
     return matrix
 
 
-def prepare(sw, model, placements):
-    items = components(model)
+def prepare(sw, model, placements, *, items=None):
+    if items is None:
+        items = components(model)
     moved = [p.instance for p in placements if p.instance]
     if len(set(moved)) != len(moved):
         raise ValueError("Each existing instance may be moved only once")
