@@ -1,0 +1,4 @@
+interface:
+  display_name: "SolidWorks MCP 快速建模"
+  short_description: "用批量计划快速创建和修改原生零件、装配定位并验证参数与几何"
+  default_prompt: "使用 $solidworks-fast-modeling 通过 SolidWorks MCP 批量完成我的建模任务，保留原生参数和约束，核验尺寸与重建结果。"

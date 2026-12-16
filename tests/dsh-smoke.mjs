@@ -58,7 +58,7 @@ try {
     await host.plugin(dsh.PluginPackages, { resolution })
   })
   try {
-    for (const name of ['solidworks-mcp', 'solidworks-parametric-modeling']) {
+    for (const name of ['solidworks-mcp', 'solidworks-parametric-modeling', 'solidworks-fast-modeling']) {
       const skill = await ctx.skills.get(name, { cwd: dir })
       assert.equal(skill?.name, name)
       assert.match(skill.content ?? skill.body, /SolidWorks/)

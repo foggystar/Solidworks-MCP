@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "SolidWorks MCP",
-    "description": "查看已有 SolidWorks 窗口，检查装配与特征，创建或修改参数化模型。包含两项建模技能。需要 Windows、SolidWorks 和 uv。首次使用可说“只读查看当前模型，不保存”。"
+    "description": "查看 SolidWorks 模型，规划参数化特征，批量改参并验收装配。包含 MCP 操作、参数化建模和快速建模三项技能。需要 Windows、SolidWorks 和 uv。可试用“预检这批尺寸变更，暂不写入”。"
   }
 }

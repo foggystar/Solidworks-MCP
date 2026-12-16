@@ -25,7 +25,7 @@ github:foggystar/Solidworks-MCP#dsh
 
 ## 用 .tgz 安装包固定版本
 
-如果需要单个安装文件，请在上面含 `package.json` 的文件夹中打开 PowerShell，用 npm 打包。以 1.4.1 为例，打包后才会生成 `release-output\dsh-solidworks-1.4.1.tgz`。请保留安装用的压缩包。
+如果需要单个安装文件，请在上面含 `package.json` 的文件夹中打开 PowerShell，用 npm 打包。以 1.4.2 为例，打包后才会生成 `release-output\dsh-solidworks-1.4.2.tgz`。请保留安装用的压缩包。
 
 ```powershell
 New-Item -ItemType Directory -Force release-output | Out-Null
@@ -46,7 +46,7 @@ dsh plugin --profile desktop add "$bundle"
 
 > 使用 SolidWorks MCP，只读列出窗口，核对当前文档并查看视口。不修改、不重建、不保存。
 
-默认应能找到 `mcp__solidworks__sw_search_tools`、`mcp__solidworks__sw_describe_tool` 和 `mcp__solidworks__sw_call_tool`，以及 `solidworks-mcp` 和 `solidworks-parametric-modeling` 两个 Skill。用最后一个工具入口依次传入以下参数，将示例 PID 换成第二步的结果。
+默认应能找到 `mcp__solidworks__sw_search_tools`、`mcp__solidworks__sw_describe_tool` 和 `mcp__solidworks__sw_call_tool`，以及 `solidworks-mcp`、`solidworks-parametric-modeling` 和 [`solidworks-fast-modeling`](skills/solidworks-fast-modeling/SKILL.md) 三个 Skill。用最后一个工具入口依次传入以下参数，将示例 PID 换成第二步的结果。
 
 ```jsonl
 {"name":"sw_operation_mode","arguments":{}}
@@ -77,4 +77,4 @@ dsh plugin --profile desktop add "$bundle"
 node tests/dsh-smoke.mjs 'C:\path\to\dsh-runtime\package.json' "$bundle"
 ```
 
-测试在临时配置中执行安装、加载中英文元数据、读取两个 Skill、验证三个入口、查询操作模式并卸载。首次运行 uv 可能需要下载依赖。测试无需打开 SolidWorks，也不调用在线模型。
+测试在临时配置中执行安装、加载中英文元数据、读取三个 Skill、验证三个入口、查询操作模式并卸载。首次运行 uv 可能需要下载依赖。测试无需打开 SolidWorks，也不调用在线模型。

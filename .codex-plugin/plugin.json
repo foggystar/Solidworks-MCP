@@ -1,16 +1,17 @@
 {
   "name": "solidworks",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "description": "在已有的 SolidWorks 窗口建模、查看特征与审查装配。需要 Windows、SolidWorks 和 uv。",
   "license": "MIT",
   "homepage": "https://github.com/foggystar/Solidworks-MCP",
   "mcpServers": "./.mcp.json",
   "interface": {
     "displayName": "SolidWorks MCP",
-    "shortDescription": "查看当前 SolidWorks 窗口，创建和审查原生参数化模型",
+    "shortDescription": "查看 SolidWorks 窗口，批量建模、定位装配并验收几何",
     "category": "Productivity",
     "defaultPrompt": [
-      "使用 SolidWorks MCP 查看当前窗口，解释活动模型的建模步骤，保持只读。"
+      "使用 SolidWorks MCP 查看当前窗口，解释活动模型的建模步骤，保持只读。",
+      "使用 $solidworks-fast-modeling 为当前零件规划批量改参，先预检并列出受影响的尺寸和验收条件，暂不写入。"
     ]
   },
   "skills": "./docs/skills/"
