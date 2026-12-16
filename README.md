@@ -20,9 +20,51 @@
 
 ## 在 DeepSeek Harness 中使用
 
-在 Windows 上安装 SolidWorks 和 uv。用 DSH 插件管理器安装本分支仓库根目录中的 `dsh-solidworks`，启用后新建对话，输入 **“使用 SolidWorks MCP，只读列出当前窗口，不保存文件。”**
+在 Windows 上准备好 SolidWorks 和 uv。直接从 GitHub 安装还需要 Git。安装完依赖后重启 DeepSeek Harness（DSH），以下方法任选一种。
 
-插件会启动本地 MCP 服务并加载两个 Skill。已有同名 MCP 服务时只保留一个入口。详见[安装、打包和 SolidWorks 2024 连接排错](docs/deepseek-plugin.md)。
+### 方法一　从 DSH 界面安装
+
+1. 在 DSH 侧栏打开 **插件 → 添加插件**。
+2. 复制下面这一行，粘贴到 **包名** 输入框，保留末尾的 `#dsh`。
+
+```text
+github:foggystar/Solidworks-MCP#dsh
+```
+
+3. **安装源** 选择 **npm 官方源**（`https://registry.npmjs.org/`）或可用的 npm 镜像。不要把 GitHub 仓库地址填到这里，否则其他插件也可能报 404。
+4. 点击 **安装**，确认 **SolidWorks MCP** 已启用。若提示重启，请重启 DSH。
+
+### 方法二　复制给 DSH 助手
+
+```text
+请在当前 DSH 配置中安装并启用 SolidWorks MCP。
+先用 plugin_manager 检查 dsh-solidworks 是否已安装，避免重复安装。
+如果尚未安装，请用下面的参数调用 plugin_manager。
+{"action":"install_bundle","target":"github:foggystar/Solidworks-MCP#dsh","registry":"https://registry.npmjs.org/"}
+完成后请报告插件版本、启用状态和是否需要重启。不要打开或修改模型。
+```
+
+### GitHub 直装失败时，从本地目录安装
+
+将下面的命令复制到 PowerShell 中运行。成功后，复制最后输出的**文件夹绝对路径**，粘贴到 DSH 的 **插件 → 添加插件 → 包名**，点击 **安装**。
+
+```powershell
+$dir = Join-Path $HOME 'Solidworks-MCP-dsh'
+git clone --depth 1 --branch dsh --single-branch https://github.com/foggystar/Solidworks-MCP.git "$dir"
+if ($LASTEXITCODE -eq 0) { (Resolve-Path -LiteralPath $dir).Path }
+```
+
+也可以[下载 dsh 分支 ZIP](https://github.com/foggystar/Solidworks-MCP/archive/refs/heads/dsh.zip) 并解压，复制同时包含 [package.json](package.json) 和 [cordis.patch.yml](cordis.patch.yml) 的文件夹路径。安装后保留该目录。`dsh-solidworks` 是插件包名，仓库中没有同名文件。
+
+### 验证安装
+
+新建 DSH 对话，复制发送下面的请求。即使 SolidWorks 尚未打开，也可以先检查插件是否加载。
+
+```text
+请用 SolidWorks MCP 查询操作模式，再调用 sw_windows 列出当前窗口。不要启动新实例，不修改或保存文件。
+```
+
+需要 `.tgz` 安装包或遇到连接问题时，见[打包安装与连接排错](docs/deepseek-plugin.md)。
 
 ## 在 Codex 中使用
 

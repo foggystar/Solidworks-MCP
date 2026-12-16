@@ -2,19 +2,41 @@
 
 此分支提供 Windows 插件包 `dsh-solidworks`。已用 DSH Desktop 0.3.0-rc.2 的运行时验证，版本范围见 [package.json](../package.json)。插件使用 DSH 内置的 MCP 客户端和文件系统 Skill 提供器，共用仓库内的 Python 代码。
 
-## 安装
+## 在 DSH 中直接安装
+
+在 Windows 上准备好 SolidWorks、Git 和 uv。打开 **插件 → 添加插件**，将下面一行粘贴到 **包名**。选择可用的 npm 安装源，点击 **安装** 并确认插件已启用。
+
+```text
+github:foggystar/Solidworks-MCP#dsh
+```
+
+如果安装日志里出现 `GET https://github.com/foggystar/Solidworks-MCP.git/其他包名` 和 `ERR_PNPM_FETCH_404`，检查 **安装源**。将它改回 **npm 官方源**（`https://registry.npmjs.org/`）或可用的 npm 镜像，再重试。GitHub 地址只填在 **包名**。如果 DSH 无法访问 GitHub，可用下面的本地安装方式。
+
+## 从本地目录安装
+
+`dsh-solidworks` 是插件包名。安装时填写整个文件夹的绝对路径。下载的 ZIP 需要先解压，仓库中没有名为 `dsh-solidworks` 的文件。
 
 1. 安装 SolidWorks 和 uv，在 PowerShell 运行 `uv --version`。确保启动 DSH 的用户也能找到 uv。安装 uv 后完全退出再启动 DSH，让它读取新的 PATH。
-2. 把本分支放在稳定的普通用户目录。检查同一配置中是否已有名为 `solidworks` 的 MCP 服务，避免重复注册。同一时间只用一个客户端操作 CAD。
-3. 在 DSH 的插件管理器添加本地插件，选择含 `package.json` 和 `cordis.patch.yml` 的仓库根目录并启用。也可以让具备插件管理工具的 DSH 助手使用 `plugin_manager` 的 `install_bundle`，将 `target` 设为该目录的绝对路径。只选一种安装方式。
+2. [下载 dsh 分支 ZIP](https://github.com/foggystar/Solidworks-MCP/archive/refs/heads/dsh.zip)，解压到固定目录。也可以使用已检出 `dsh` 分支的独立仓库副本。
+3. 在 **插件 → 添加插件 → 包名** 粘贴能直接看到 [package.json](../package.json) 和 [cordis.patch.yml](../cordis.patch.yml) 的文件夹路径，点击 **安装**。例如，若清单路径是 `D:\Plugins\Solidworks-MCP-dsh\package.json`，就填 `D:\Plugins\Solidworks-MCP-dsh`。只选一种安装方式，确保同一配置只启用一个 `solidworks` 服务。
 4. 在新对话中试用下方的只读检查。若安装结果提示需要重启，先重启 DSH。首次启动 uv 会按 `uv.lock` 准备 Python 3.13 和依赖，缓存未命中时需要联网。
 
-本地目录安装会链接源码。切换分支或移动目录可能令插件失效。需要固定版本时，可在仓库根目录用 npm 打包，再用已安装的 DSH CLI 安装到目标配置。下面以 `desktop` 为例，按实际配置名选择，保留安装用的压缩包。
+本地目录安装会链接源码。安装后请保留这个目录，避免移动、删除或切换分支。同一时间只用一个客户端操作 CAD。
+
+## 用 .tgz 安装包固定版本
+
+如果需要单个安装文件，请在上面含 `package.json` 的文件夹中打开 PowerShell，用 npm 打包。以 1.4.1 为例，打包后才会生成 `release-output\dsh-solidworks-1.4.1.tgz`。请保留安装用的压缩包。
 
 ```powershell
 New-Item -ItemType Directory -Force release-output | Out-Null
 $file = npm pack --ignore-scripts --silent --pack-destination release-output
 $bundle = (Resolve-Path (Join-Path release-output $file)).Path
+$bundle
+```
+
+如果已启用 DSH Desktop 自带的 `dsh` 命令并初始化了 `desktop` 配置，可在同一 PowerShell 窗口中继续安装。通过 npm 单独安装的 CLI 无法管理桌面版的 `desktop` 配置。
+
+```powershell
 dsh plugin --profile desktop add "$bundle"
 ```
 
