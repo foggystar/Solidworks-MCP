@@ -1,7 +1,8 @@
 // Run against a local DSH installation, without a model, API keys or a running CAD process.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -78,5 +79,6 @@ try {
   assert.deepEqual(removed.skippedBundles, [])
   console.log('DSH bundle installation, skills, MCP and removal passed.')
 } finally {
-  rmSync(home, { recursive: true, force: true, maxRetries: 3 })
+  // Let the MCP child finish shutting down and release loaded Python DLLs on Windows.
+  await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
 }

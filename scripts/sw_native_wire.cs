@@ -12,15 +12,48 @@ public static class NativeWireTools {
  public class Sweep { public string name; public double[][] control_points_mm; public double diameter_mm; public double[] color; }
  public class Box { public string name; public double[] bounds_mm,color; }
  public class Spec { public Sweep[] sweeps; public Box[] boxes; }
- public class Request { public int process_id; public string source,action,step_path,output_path,component_name,replacement_path,configuration,feature_name; public string[] body_names; public bool dry_run; public Spec spec; }
+ public class Request { public int process_id; public string local_dispatch,created_filetime; public int actual_version; public string source,action,step_path,output_path,component_name,replacement_path,configuration,feature_name; public string[] body_names; public bool dry_run; public Spec spec; }
  static JavaScriptSerializer json=new JavaScriptSerializer {MaxJsonLength=int.MaxValue};
  [DllImport("ole32.dll")] static extern int GetRunningObjectTable(int reserved,out System.Runtime.InteropServices.ComTypes.IRunningObjectTable table);
  [DllImport("ole32.dll")] static extern int CreateBindCtx(int reserved,out System.Runtime.InteropServices.ComTypes.IBindCtx context);
  static bool Same(string a,string b){return string.Equals(Path.GetFullPath(a),Path.GetFullPath(b),StringComparison.OrdinalIgnoreCase);}
- static ISldWorks Bind(int pid){
+ [DllImport("ole32.dll")]
+ static extern int CreateStreamOnHGlobal(IntPtr memory,bool deleteOnRelease,out System.Runtime.InteropServices.ComTypes.IStream stream);
+ [DllImport("ole32.dll")]
+ static extern int CoUnmarshalInterface(System.Runtime.InteropServices.ComTypes.IStream stream,ref Guid iid,[MarshalAs(UnmanagedType.Interface)]out object target);
+ static ISldWorks WorkerApplication(Request request) {
+  // Only the trusted MCP parent supplies a local standard IDispatch via stdin.
+  byte[] data=Convert.FromBase64String(request.local_dispatch);
+  Guid iid=new Guid("00020400-0000-0000-C000-000000000046");
+  if(data.Length!=68||BitConverter.ToUInt32(data,0)!=0x574f454d||BitConverter.ToUInt32(data,4)!=1||
+     !data.Skip(8).Take(16).SequenceEqual(iid.ToByteArray())||BitConverter.ToUInt32(data,64)!=0)
+   throw new Exception("Expected a local standard COM IDispatch reference");
+  System.Runtime.InteropServices.ComTypes.IStream stream;
+  Marshal.ThrowExceptionForHR(CreateStreamOnHGlobal(IntPtr.Zero,true,out stream));
+  try{
+   stream.Write(data,data.Length,IntPtr.Zero);
+   stream.Seek(0,0,IntPtr.Zero);
+   object target;
+   Marshal.ThrowExceptionForHR(CoUnmarshalInterface(stream,ref iid,out target));
+   return (ISldWorks)target;
+  }finally{ Marshal.ReleaseComObject(stream); }
+ }
+ static ISldWorks Bind(Request request){
+  int pid=request.process_id;
   if(pid<=0)throw new Exception("Requested process unavailable");
+  if(request.local_dispatch!=null){
+   using(var process=System.Diagnostics.Process.GetProcessById(pid)){
+    if(process.StartTime.ToUniversalTime().ToFileTimeUtc().ToString()!=request.created_filetime)
+     throw new Exception("Target process replaced");
+   }
+   var app=WorkerApplication(request);
+   if(app.GetProcessID()!=pid||Int32.Parse(app.RevisionNumber().Split('.')[0])+1992!=request.actual_version)
+    throw new Exception("Worker process identity mismatch");
+   return app;
+  }
   System.Runtime.InteropServices.ComTypes.IRunningObjectTable table;System.Runtime.InteropServices.ComTypes.IBindCtx context;
-  GetRunningObjectTable(0,out table);CreateBindCtx(0,out context);
+  Marshal.ThrowExceptionForHR(GetRunningObjectTable(0,out table));
+  CreateBindCtx(0,out context);
   System.Runtime.InteropServices.ComTypes.IEnumMoniker en;table.EnumRunning(out en);var ms=new System.Runtime.InteropServices.ComTypes.IMoniker[1];
   while(en.Next(1,ms,IntPtr.Zero)==0){string name;ms[0].GetDisplayName(context,null,out name);if(name!="SolidWorks_PID_"+pid&&name!="!SolidWorks_PID_"+pid)continue;object obj;table.GetObject(ms[0],out obj);var sw=(ISldWorks)obj;if(sw.GetProcessID()!=pid)throw new Exception("PID mismatch");return sw;}
   // @brief 部分 2026 实例仅注册标准活动对象；只有 PID 与宿主完全一致才允许使用。
@@ -71,7 +104,9 @@ public static class NativeWireTools {
  }
  public static string Run(string input){
   // @brief 只有导入请求保存；未执行保存不能用 saved=false 冒充保存失败。
-  var r=json.Deserialize<Request>(input);var sw=Bind(r.process_id);var d=Guard(sw,r.source);var result=new Dictionary<string,object>{{"status","ok"},{"process_id",r.process_id},{"save_requested",r.action=="import"},{"manual_review_required",true}};
+  var r=json.Deserialize<Request>(input);var sw=Bind(r);
+  if(r.action=="probe")return json.Serialize(new{process_id=sw.GetProcessID(),revision=sw.RevisionNumber()});
+  var d=Guard(sw,r.source);var result=new Dictionary<string,object>{{"status","ok"},{"process_id",r.process_id},{"save_requested",r.action=="import"},{"manual_review_required",true}};
   if(r.action=="inspect"){
    if(d.GetType()==1)result["bodies"]=Bodies(d).Select(BodyRow).ToArray();else if(d.GetType()==2)result["components"]=Components(d).Select(ComponentRow).ToArray();
    result["features"]=Features(d).Select(f=>new{name=f.Name,type=f.GetTypeName2()}).ToArray();

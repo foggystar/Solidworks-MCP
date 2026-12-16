@@ -11,6 +11,7 @@ if not __package__:
 
 from scripts.drawing_spec import validate_drawing_spec
 from scripts.sw_connect import get_com_member
+from scripts.sw_com import command_batch
 from scripts.sw_document_data import _active_configuration_name
 from scripts.sw_file_rename import _valid_filename
 from scripts.sw_measure import collect_bounding_box, collect_exact_part_bounding_box
@@ -19,7 +20,7 @@ from scripts.sw_rename_copy import _open_checked, _sha256
 from scripts.sw_session import SolidWorksSession
 
 
-def generate_package(spec_source, output_dir, drawing_filename="drawing.slddrw", *, overwrite=False):
+def generate_package(spec_source, output_dir, drawing_filename="drawing.slddrw", *, overwrite=False, connector=None):
     from scripts.sw_drawing import validate_generic_drawing_generation, generate_drawing_from_spec, inspect_drawing_structure, export_sheet_to_pdf
     from scripts.sw_drawing_review import review_drawing_artifacts
     from scripts.sw_review import save_review_previews, inspect_bmp_preview, collect_geometry_measurements
@@ -57,7 +58,7 @@ def generate_package(spec_source, output_dir, drawing_filename="drawing.slddrw",
     result = {"status": "blocked", "capability": "solidworks-engineering-drawing", "sourceModel": str(source),
               "outputs": {}, "manual_review_required": True}
     try:
-        with SolidWorksReadGuard(), SolidWorksSession(version=2026 if native else None, visible=True) as session:
+        with SolidWorksReadGuard(), SolidWorksSession(version=2026 if native else None, visible=True, connector=connector) as session:
             # 排队等待锁期间可能有其他进程完成同名输出；不得覆盖其结果或报告。
             if any(path.is_symlink() or (path.exists() and not overwrite) for path in (drawing_path, pdf_path, report_path)):
                 return {**result, "error_code": "DRAWING_OUTPUT_EXISTS", "message": "等待期间同名输出已出现，拒绝覆盖"}
@@ -159,18 +160,22 @@ def generate_package(spec_source, output_dir, drawing_filename="drawing.slddrw",
                             raise RuntimeError(f"{orientation} 视图重开后的源文件或配置不一致: {model_path!r}, {actual_configuration!r}")
                         references[orientation] = {"sourceModel": model_path, "configuration": actual_configuration}
                     result["modelSizeEvidence"]["reopenedViews"] = references
-                if auto_front:
-                    verify_projected_views(reopened_views, generation["mainViewSelection"], spec["projection"])
-                verify_derived_views(drawing, generation.get("derivedViews") or [], reopened_views)
-                _verify_reopened(drawing, records)
-                verify_dimensions(drawing, dimensions)
-                verify_wizard_callouts(drawing, hole_records, reopened_views)
-                structure = inspect_drawing_structure(drawing, paper_size_hint=spec["paperSize"], title_block_box=generation["layout"].get("title_block_box"))
+                with command_batch(session.sw):
+                    if auto_front:
+                        verify_projected_views(reopened_views, generation["mainViewSelection"], spec["projection"])
+                    verify_derived_views(drawing, generation.get("derivedViews") or [], reopened_views)
+                    _verify_reopened(drawing, records)
+                    verify_dimensions(drawing, dimensions)
+                    verify_wizard_callouts(drawing, hole_records, reopened_views)
+                    structure = inspect_drawing_structure(drawing, paper_size_hint=spec["paperSize"], title_block_box=generation["layout"].get("title_block_box"))
                 generation["structure"] = structure
                 pdf_ok = export_sheet_to_pdf(drawing, str(pdf_path), sw_app=session.sw)
-                previews = save_review_previews(drawing, output / "previews", basename=drawing_path.stem, views=("front",))
+                previews = save_review_previews(drawing, output / "previews", basename=drawing_path.stem, views=("front",), sw=session.sw)
                 preview_evidence = [inspect_bmp_preview(path) for path in previews]
-                geometry = collect_geometry_measurements(model) if spec.get("holeRequirements") else None
+                geometry = None
+                if spec.get("holeRequirements"):
+                    with command_batch(session.sw):
+                        geometry = collect_geometry_measurements(model)
                 review = review_drawing_artifacts(spec, structure=structure, pdf_path=pdf_path if pdf_ok else None,
                                                  preview_evidence=preview_evidence, model_evidence=geometry,
                                                  derived_dimensions=(generation.get("professionalAnnotations") or {}).get("holeLocationDimensions"))

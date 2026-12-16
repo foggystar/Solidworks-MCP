@@ -9,9 +9,10 @@ from time import monotonic
 from uuid import uuid4
 
 from ..sw_camera import check_active
+from ..sw_com import CommandRestoreError
 from ..sw_inspection import configuration, inspect_model
 from ..sw_live_preview import _same_document, get_com_member as read
-from .native import dimensions, end_conditions, features, kind, native_reads, optional, SKETCH
+from .native import dimensions, end_conditions, native_reads, optional, SKETCH
 
 TYPES = {".sldprt": 1, ".sldasm": 2, ".slddrw": 3}
 
@@ -131,30 +132,78 @@ def native_file(sw, path, visible):
         sw.CloseDoc(title)
 
 
-def snapshot(model, detail=False):
+def snapshot(model, detail=False, fields=(), dimension_limit=200, full=False):
+    """One feature traversal for both project/active reads and file comparison."""
+    fields = set(fields)
     if read(model, "GetType") == 3:
-        return dict(title=read(model, "GetTitle"), sheets=list(read(model, "GetSheetNames") or ()),
-                    scope="sheet_names", delivery_verified=False)
+        result = dict(title=read(model, "GetTitle"), sheets=list(read(model, "GetSheetNames") or ()),
+                      scope="sheet_names", delivery_verified=False)
+        if fields:
+            result.update(status="partial", unavailable_fields=sorted(fields))
+        return result
     stamp, config = read(model, "GetUpdateStamp"), configuration(model)
-    report = inspect_model(model)
-    if detail:
-        dims, ends, blocks = {}, {}, {}
-        for feature in features(model):
-            name = read(feature, "Name")
-            if kind(feature) in SKETCH:
+    dims, ends, blocks, errors = {}, {}, {}, []
+    truncated = False
+
+    def visit(feature, name, code):
+        nonlocal truncated
+        if detail:
+            if code in SKETCH:
                 sketch = read(feature, "GetSpecificFeature2")
                 for inst in read(sketch, "GetSketchBlockInstances") or ():
                     blocks[name + "/" + read(inst, "Name")] = optional(inst, "Scale2")
             conditions = end_conditions(feature)
             if conditions:
                 ends[name] = conditions
+        if truncated:
+            return
+        try:
             for d in dimensions(feature):
                 key = d["name"] + "@" + d["owner"]
                 if key in dims and dims[key] != d:
-                    report["errors"].append(f"同名尺寸不唯一：{key}")
-                else:
+                    errors.append(f"同名尺寸不唯一：{key}")
+                elif detail or len(dims) < dimension_limit:
                     dims[key] = d
+                elif key not in dims:
+                    truncated = True
+                    break
+        except Exception as exc:
+            if detail:
+                raise
+            errors.append(f"{name}: {exc}")
+
+    report = inspect_model(model, visit if detail or "dimensions" in fields else None)
+    report["errors"].extend(errors)
+    if detail:
         report.update(dimensions=dims, end_conditions=ends, block_scales=blocks)
+    if fields:
+        from ..sw_measure import collect_bounding_box, collect_mass_properties
+        extra = dict(update_stamp=stamp, unavailable_fields=[])
+        if "feature_health" in fields:
+            extra["feature_health"] = report["features"] if full else report["feature_issues"]
+        if "sketch_state" in fields:
+            extra["sketch_state"] = [s for s in report["sketches"] if full or s["state"] != "fully" or s["fix_count"]]
+        if "dimensions" in fields:
+            extra.update(dimensions=dims, dimensions_truncated=truncated)
+            if errors or truncated:
+                extra["unavailable_fields"].append("dimensions.complete")
+        if "bounds_mm" in fields:
+            box = collect_bounding_box(model)
+            extra.update(bounds_mm=box, bounds_approximate=True)
+            if box["size_mm"] is None:
+                extra["unavailable_fields"].append("bounds_mm")
+        metrics = fields & {"mass_g", "volume_mm3"}
+        if metrics:
+            mass = collect_mass_properties(model)
+            for key in sorted(metrics):
+                extra[key] = mass[key]
+                if mass[key] is None:
+                    extra["unavailable_fields"].append(key)
+            extra.update(material=mass["material"], material_assigned=mass["material_assigned"],
+                         measurement_warnings=mass.get("warnings", []), measurement_errors=mass["errors"])
+        if extra["unavailable_fields"] or errors:
+            report["status"] = "partial"
+        report["requested"] = extra
     if stamp != read(model, "GetUpdateStamp") or config != configuration(model):
         raise StopReview("采集过程中模型或配置发生变化")
     return report
@@ -186,8 +235,10 @@ def summary(report):
                 status=report["status"], needs_rebuild=report["needs_rebuild"],
                 feature_count=report["feature_count"], issues=report["feature_issues"],
                 sketch_count=len(sketches), sketch_flags=[s for s in sketches if s["state"] != "fully" or s["fix_count"]],
-                globals=report["globals"], errors=report["errors"],
-                component_count=len(report.get("components", [])))
+                globals=report["globals"], global_states=report.get("global_states", {}),
+                unused_globals=report.get("unused_globals"), errors=report["errors"],
+                equation_warnings=report.get("equation_warnings", []),
+                component_count=len(report.get("components", [])), **report.get("requested", {}))
 
 
 def page_summary(rows):
@@ -242,13 +293,16 @@ def run_files(sw, action, visible, deadline, **options):
         try:
             with native_file(sw, path, visible) as (doc, source):
                 with native_reads(sw):
-                    report = snapshot(doc, detail=action == "compare_models")
+                    report = snapshot(doc, detail=action == "compare_models",
+                                      fields=options.get("fields") or (),
+                                      dimension_limit=options.get("dimension_limit", 200),
+                                      full=options.get("detail") == "full")
                 sources.append(source)
                 if action == "compare_models":
                     reports.append(report)
                 else:
                     reports.append(dict(path=str(path.relative_to(root)), source=source, **summary(report)))
-        except StopReview:
+        except (StopReview, CommandRestoreError):
             raise
         except Exception as exc:
             if action == "compare_models":

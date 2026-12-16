@@ -31,12 +31,12 @@ _READ: frozenset[str] = frozenset({
     "cadstudio_read_artifact",
     "solidworks_addin_host_status",
     "solidworks_health_check",
+    "sw_model_snapshot",
     "solidworks_lookup_api",
     "solidworks_list_edges",
     "solidworks_list_dimensions",
     "solidworks_mass_properties",
     "solidworks_bounding_box",
-    "solidworks_interference_check",
     "solidworks_inspect_configurations",
     "solidworks_inspect_hole_features",
     "solidworks_inspect_motion_studies",
@@ -47,6 +47,9 @@ _READ: frozenset[str] = frozenset({
 
 _WRITE: frozenset[str] = frozenset({
     "solidworks_connect",
+    "solidworks_interference_check",
+    "sw_verify_geometry",
+    "sw_place_components", "sw_execute_plan",
     "cadstudio_check_dfm",
     "cadstudio_check_drc",
     "cadstudio_check_routing",
@@ -106,6 +109,8 @@ _DESTRUCTIVE: frozenset[str] = frozenset({
 })
 
 _NOTES: dict[str, str] = {
+    "solidworks_interference_check": "在活动装配体上执行干涉检查，可能改变检测设置和保存标记，不主动保存。",
+    "sw_verify_geometry": "启用 checks.interference 时可能触发保存提示，按写操作处理。",
     "solidworks_health_check": "start_solidworks=true 时会启动或连接 SolidWorks，需审批。",
     "solidworks_lookup_api": "默认查询官方文档并按需配置依赖；直读失败且无缓存时使用匿名 Parallel，仅发送公开 API 标识及版本；offline=true 或 auto_install=false 可禁止安装。",
     "cadstudio_check_dfm": "会将检查报告写入输出路径。",
@@ -116,7 +121,7 @@ _NOTES: dict[str, str] = {
     "solidworks_document_units": "注解标为只读，但同一调用可改写文档单位。",
     "solidworks_review_active": "会落盘预览图与审视报告。",
     "solidworks_recover": "会解除阻塞对话框并重置会话状态。",
-    "solidworks_connect": "可能启动新的 SolidWorks 进程。",
+    "solidworks_connect": "auto 可受控附着或启动，existing 只连已有 PID，isolated 会创建并核验新进程。",
     "solidworks_close_documents": "可关闭全部文档，未保存修改会丢失。",
     "solidworks_pack_and_go": "向目标目录批量复制，可能覆盖已有文件。",
     "solidworks_batch_export_files": "批量落盘，可能覆盖已有输出。",
@@ -142,6 +147,8 @@ _EFFECTS: dict[str, Effect] = {
 # 这些工具在执行时读取活动文档，现有审批记录无法绑定该文档身份。
 # 服务端审批模式下在可靠的文档身份快照和持锁复核实现前必须拒绝执行。
 _ACTIVE_DOCUMENT_WRITES: frozenset[str] = frozenset({
+    "sw_place_components", "sw_execute_plan",
+    "solidworks_interference_check",
     "solidworks_sketch_and_extrude", "solidworks_revolve", "solidworks_fillet",
     "solidworks_chamfer", "solidworks_shell", "solidworks_pattern", "solidworks_mirror_feature",
     "solidworks_document_units", "solidworks_add_component", "solidworks_set_component_fixed",
@@ -183,6 +190,31 @@ def classify(tool_name: str, arguments: Any = None) -> tuple[Effect, str]:
         params = arguments.get("params", {})
         if isinstance(params, dict) and params.get("start_solidworks") not in (None, False, 0):
             return Effect.WRITE, "请求启动或连接 SolidWorks 进行检查。"
+    if tool_name == "sw_verify_geometry" and arguments:
+        # Verification already binds the full target (PID, path, configuration, stamp).
+        params = arguments.get("params") if isinstance(arguments, dict) else None
+        checks = params.get("checks", {}) if isinstance(params, dict) else None
+        if not isinstance(checks, dict):
+            return Effect.UNKNOWN, "验收参数无效"
+        if checks.get("interference", False) is not False:
+            return Effect.WRITE, _NOTES[tool_name]
+        return Effect.READ, "本次验收不运行干涉检测。"
+    if tool_name in ("sw_place_components", "sw_execute_plan") and arguments:
+        params = arguments.get("params") if isinstance(arguments, dict) else None
+        if not isinstance(params, dict):
+            return Effect.UNKNOWN, "缺少计划参数"
+        if tool_name == "sw_execute_plan":
+            allowed = {"sketch_relations": "sw_execute_plan", "set_equations": "sw_execute_plan",
+                       "update_dimension": "solidworks_update_dimension", "pattern": "solidworks_pattern",
+                       "sketch_and_extrude": "solidworks_sketch_and_extrude", "place_components": "sw_place_components"}
+            steps = params.get("steps")
+            if not isinstance(steps, list) or not steps or any(
+                    not isinstance(s, dict) or not isinstance(s.get("op"), str)
+                    or _EFFECTS.get(allowed.get(s["op"])) is not Effect.WRITE for s in steps):
+                return Effect.UNKNOWN, "计划中包含未授权操作"
+        if params.get("dry_run", True) is True:
+            return Effect.READ, "仅验证计划及文档身份"
+        return Effect.WRITE, "执行计划并重建，不自动保存或回滚。"
     if tool_name == "solidworks_lookup_api":
         params = arguments.get("params", {}) if isinstance(arguments, dict) else {}
         if not isinstance(params, dict):

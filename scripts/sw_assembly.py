@@ -635,7 +635,7 @@ def inspect_component_dofs(component):
     return result
 
 
-def create_math_transform(sw, values):
+def create_math_transform(sw, values, *, utility=None):
     """@brief 用原厂 MathUtility 与 SAFEARRAY(double) 创建变换，并回读所有 16 项。
 
     @details SW2026 IMathUtility.CreateTransform(Object)->MathTransform；普通 Python
@@ -644,7 +644,8 @@ def create_math_transform(sw, values):
     values = tuple(float(v) for v in values)
     if len(values) != 16 or not all(math.isfinite(v) for v in values):
         raise ValueError("变换必须含 16 个有限值")
-    utility = get_com_member(sw, "GetMathUtility")
+    if utility is None:
+        utility = get_com_member(sw, "GetMathUtility")
     # pywin32 可把带参方法缓存成属性；本机最小探针确认需显式标记，禁止默认 DISPID 调用。
     if hasattr(utility, "_FlagAsMethod"):
         utility._FlagAsMethod("CreateTransform")

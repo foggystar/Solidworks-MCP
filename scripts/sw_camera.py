@@ -57,13 +57,20 @@ def temporary_selection(model):
             raise RuntimeError("原选择集数量发生变化，请检查界面")
 
 
+def check_assembly_edit_target(model):
+    # In SW2024 the root component can be non-null even when editing the assembly.
+    target = read(model, "GetEditTarget")
+    if target is None or not _same_document(model, target):
+        raise ValueError("请先退出装配体内的零件编辑状态")
+
+
 def check_active(sw, model):
     if not _same_document(read(sw, "ActiveDoc"), model):
         raise RuntimeError("当前文档已切换")
     if read(model, "GetType") not in (1, 2) or read(model, "GetActiveSketch2") is not None:
         raise ValueError("仅支持不在草图编辑状态的零件和装配体")
-    if read(model, "GetType") == 2 and not _same_document(model, read(model, "GetEditTarget")):
-        raise ValueError("请先退出装配体内的零件编辑状态")
+    if read(model, "GetType") == 2:
+        check_assembly_edit_target(model)
 
 
 def _check_deadline(deadline):

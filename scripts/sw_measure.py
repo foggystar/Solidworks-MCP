@@ -286,8 +286,13 @@ def collect_exact_part_bounding_box(model):
         return _bounding_box_result(error=f"精确外形回读失败: {exc}")
 
 
+def _interference_state(model):
+    return {"save_flag": _safe_member(model, "GetSaveFlag"),
+            "update_stamp": _safe_member(model, "GetUpdateStamp")}
+
+
 def inspect_interference(asm_model, treat_subassemblies_as_components=False,
-                         treat_coincidence_as_interference=False, include_volume=True):
+                         treat_coincidence_as_interference=False, include_volume=True, *, mode="standard"):
     """
     对装配体运行干涉检查。
 
@@ -297,6 +302,7 @@ def inspect_interference(asm_model, treat_subassemblies_as_components=False,
         treat_coincidence_as_interference: 是否把重合面视为干涉。真实工程中
             螺栓贴合面、贴合板件通常重合，此选项默认关闭可避免大量伪干涉。
         include_volume: 是否读取每个干涉体的体积（用于判断严重程度）。
+        mode: standard 仅调整有差异的设置，current_settings 沿用当前设置。
 
     返回:
         dict，包含 interference_count、items、severity 与 manual_review_required。
@@ -306,18 +312,37 @@ def inspect_interference(asm_model, treat_subassemblies_as_components=False,
         过大或组件被压缩未参与计算），结果非零也不必然意味着错误（过盈配合、
         焊接件、注塑件干涉是设计意图）。因此始终设置 manual_review_required。
     """
+    before = _interference_state(asm_model)
+    result = _run_interference(asm_model, treat_subassemblies_as_components,
+                               treat_coincidence_as_interference, include_volume, mode)
+    after = _interference_state(asm_model)
+    result["document_state"] = {"before": before, "after": after}
+    for key in before:
+        changed = None if before[key] is None or after[key] is None else before[key] != after[key]
+        result["document_state"][key + "_changed"] = changed
+        if changed:
+            result.setdefault("warnings", []).append(
+                f"检查期间 {key} 发生变化。工具未保存文档或清除保存标记，请核对现场。")
+    return result
+
+
+def _run_interference(asm_model, treat_subassemblies_as_components,
+                      treat_coincidence_as_interference, include_volume, mode):
     result = {
         "status": "blocked",
         "interference_count": None,
         "items": [],
         "severity": None,
         "manual_review_required": True,
-        "options": {
-            "treat_subassemblies_as_components": bool(treat_subassemblies_as_components),
-            "treat_coincidence_as_interference": bool(treat_coincidence_as_interference),
-        },
+        "mode": mode,
+        "options": {},
+        "changed_options": [],
         "errors": [],
     }
+    if mode not in ("standard", "current_settings") or (
+            mode == "current_settings" and (treat_subassemblies_as_components or treat_coincidence_as_interference)):
+        result["errors"].append("自定义检测选项需要 standard 模式")
+        return result
 
     try:
         asm_model.ClearSelection2(True)
@@ -330,15 +355,28 @@ def inspect_interference(asm_model, treat_subassemblies_as_components=False,
         result["errors"].append("InterferenceDetectionManager 返回空对象；请确认活动文档是装配体。")
         return result
 
+    options = {
+        "TreatSubAssembliesAsComponents": ("treat_subassemblies_as_components", bool(treat_subassemblies_as_components)),
+        "TreatCoincidenceAsInterference": ("treat_coincidence_as_interference", bool(treat_coincidence_as_interference)),
+        "IgnoreHiddenBodies": ("ignore_hidden_bodies", False),
+        "ShowIgnoredInterferences": ("show_ignored_interferences", True),
+        "IncludeMultibodyPartInterferences": ("include_multibody_part_interferences", False),
+    }
+    previous = {}
     try:
-        interference.TreatSubAssembliesAsComponents = bool(treat_subassemblies_as_components)
-        interference.TreatCoincidenceAsInterference = bool(treat_coincidence_as_interference)
-        interference.IgnoreHiddenBodies = False
-        interference.ShowIgnoredInterferences = True
-        interference.IncludeMultibodyPartInterferences = False
-        result["options"].update(ignore_hidden_bodies=False,
-                                 show_ignored_interferences=True,
-                                 include_multibody_part_interferences=False)
+        original = {key: get_com_member(interference, key) for key in options}
+        for option, (label, wanted) in options.items():
+            actual = original[option]
+            if actual is None:
+                raise RuntimeError(f"无法读取干涉检查设置 {option}")
+            if mode == "standard" and bool(actual) != wanted:
+                previous[option] = actual
+                setattr(interference, option, wanted)
+                result["changed_options"].append(label)
+                actual = get_com_member(interference, option)
+                if actual is None or bool(actual) != wanted:
+                    raise RuntimeError(f"干涉检查设置未生效 {option}")
+            result["options"][label] = bool(actual)
         # GetInterferences 执行计算；Done 只在读取结果后释放管理器。
         raw_items = get_com_member(interference, "GetInterferences")
         detected = list(raw_items) if raw_items is not None else []
@@ -364,6 +402,14 @@ def inspect_interference(asm_model, treat_subassemblies_as_components=False,
         result["errors"].append(f"配置、计算或读取干涉失败: {exc}")
         return result
     finally:
+        for option, value in reversed(previous.items()):
+            try:
+                if get_com_member(interference, option) != value:
+                    setattr(interference, option, value)
+                    if get_com_member(interference, option) != value:
+                        raise RuntimeError("回读值与原始设置不符")
+            except Exception as exc:
+                result["errors"].append(f"恢复干涉检查选项失败 {option}: {exc}")
         try:
             interference.Done()
         except Exception as exc:

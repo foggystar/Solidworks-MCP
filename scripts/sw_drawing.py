@@ -2771,7 +2771,7 @@ def generate_drawing_from_spec(drawing_model, spec, source_model_path, template_
     }
 
 
-def generate_drawing_package(spec_source, output_dir, drawing_filename="drawing.slddrw", *, overwrite=False):
+def generate_drawing_package(spec_source, output_dir, drawing_filename="drawing.slddrw", *, overwrite=False, connector=None):
     """完整受控入口；CLI、Skill 和现有 MCP 出图工具共用。"""
     from scripts.sw_drawing_package import generate_package
-    return generate_package(spec_source, output_dir, drawing_filename, overwrite=overwrite)
+    return generate_package(spec_source, output_dir, drawing_filename, overwrite=overwrite, connector=connector)

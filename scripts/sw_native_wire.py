@@ -65,22 +65,38 @@ class DeleteInput(Target):
     feature_name: str = Field(default='ReviewedBodyExclusion',pattern=r'^[A-Za-z][A-Za-z0-9_]*$')
 
 
-def invoke_native(sw, target, action, **values):
+def invoke_native(sw, target, action, *, binding=None, **values):
     """仅由 MCP 在持锁期间调用；不提供任意代码或方法执行。"""
     from scripts.sw_connect import get_com_member as get
-    from scripts.cad_installation import discover_installation
     expected=Path(target)
     if not expected.is_absolute(): raise ValueError('Absolute document path required')
     model=get(sw,'ActiveDoc')
     if model is None or os.path.normcase(os.path.abspath(get(model,'GetPathName')))!=os.path.normcase(os.path.abspath(str(expected))):
         raise ValueError('Active document target mismatch')
+    payload=dict(process_id=int(get(sw,'GetProcessID')),source=str(expected),action=action,**values)
+    try:
+        if binding is None:
+            return run_bridge(payload)
+        from scripts.sw_binding import worker_reference
+        from scripts.sw_com import command_batch
+        with worker_reference(sw, binding.info) as reference:
+            with command_batch(sw if action == "inspect" else None):
+                return run_bridge(dict(payload, **reference))
+    except RuntimeError as exc:
+        if action != "inspect" or "Requestedprocessunavailable" not in "".join(str(exc).split()):
+            raise
+        from scripts.sw_diagnostics import inspect_bound_document
+        return inspect_bound_document(sw, expected, payload["process_id"])
+
+
+def run_bridge(payload, timeout=240):
+    from scripts.cad_installation import discover_installation
     install=Path(discover_installation('solidworks')['executable']).parent
     interop=next((p for p in [install/'api/redist',install] if (p/'SolidWorks.Interop.sldworks.dll').is_file()),None)
     if not interop: raise FileNotFoundError('Installed SOLIDWORKS PIA not found')
-    payload=dict(process_id=int(get(sw,'GetProcessID')),source=str(expected),action=action,**values)
     request=json.dumps(payload,ensure_ascii=False,allow_nan=False)
     if len(request.encode('utf-8'))>MAX_NATIVE_REQUEST_BYTES: raise ValueError('Native request exceeds 1 MiB')
-    proc=subprocess.run(['powershell.exe','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',str(Path(__file__).with_suffix('.ps1')),'-InteropRoot',str(interop)],input=request,capture_output=True,encoding='utf-8',errors='replace',timeout=240,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+    proc=subprocess.run(['powershell.exe','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',str(Path(__file__).with_suffix('.ps1')),'-InteropRoot',str(interop)],input=request,capture_output=True,encoding='utf-8',errors='replace',timeout=timeout,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
     if proc.returncode: raise RuntimeError(proc.stderr.strip() or proc.stdout.strip())
     return json.loads(proc.stdout.lstrip('\ufeff'))
 
@@ -114,7 +130,7 @@ def _unverified_host_payload(sw):
     }
 
 
-def register_tools(mcp, connect, run_locked, response_enum):
+def register_tools(mcp, connect, run_locked, response_enum, current_binding=lambda: None):
     """注册固定操作集，沿用宿主进程绑定与操作锁。"""
     def run(params,action,**values):
         def op():
@@ -122,7 +138,7 @@ def register_tools(mcp, connect, run_locked, response_enum):
             blocked=_unverified_host_payload(sw)
             if blocked:
                 return blocked
-            return invoke_native(sw,params.expected_document_path,action,**values)
+            return invoke_native(sw,params.expected_document_path,action,binding=current_binding(),**values)
         return run_locked(op,response_enum(params.response_format))
 
     @mcp.tool(name='solidworks_inspect_native_geometry',annotations={'readOnlyHint':True,'destructiveHint':False})

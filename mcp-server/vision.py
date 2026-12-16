@@ -36,20 +36,22 @@ def solidworks_parametric_review() -> str:
 
 def _worker(action, **options):
     # COM may stall before PrintWindow, e.g. while a modal dialog is open.
-    # Dialogs must remain observable when the COM server is waiting for input.
-    slot = _dialog_slot if action == "dialogs" else _slot
+    # OS window enumeration needs no COM and remains available during a scan.
+    slot = _dialog_slot if action in {"windows", "dialogs"} else _slot
     if not slot.acquire(blocking=False):
         raise ToolError("上一次 SolidWorks 观察仍在进行，请稍后重试")
     try:
-        timeout = 10 if action in ("capture", "windows", "dialogs") else 60
+        timeout = 10 if action in ("capture", "windows", "dialogs", "probe") else 60
         if action in ("views", "pick", "show", "project", "compare_models", "mate", "dependencies", "sketch"):
             timeout = None  # The caller times out independently. Never kill a restoration handler.
-        process = subprocess.run(
-            [sys.executable, "-X", "utf8", "-m", "scripts.sw_vision"],
-            cwd=ROOT, timeout=timeout,
-            input=json.dumps({"action": action, "options": options}),
-            capture_output=True, encoding="utf-8", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
+        from instance import vision_reference
+        with vision_reference(action, options) as reference:
+            process = subprocess.run(
+                [sys.executable, "-X", "utf8", "-m", "scripts.sw_vision"],
+                cwd=ROOT, timeout=timeout,
+                input=json.dumps({"action": action, "options": options, "binding": reference}),
+                capture_output=True, encoding="utf-8", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
         if process.returncode:
             raise ToolError("SolidWorks 截图子进程异常退出")
         result = json.loads(process.stdout)
@@ -78,7 +80,15 @@ async def _control(action, timeout=60, **options):
 @mcp.tool(annotations=_READ)
 async def sw_windows() -> dict:
     """列出正在运行的 SolidWorks 可见窗口标题、版本、process_id 和最小化状态。不会启动或激活窗口。"""
-    return await asyncio.to_thread(_worker, "windows")
+    from instance import connection_pending, current
+    result = await asyncio.to_thread(_worker, "windows")
+    if connection_pending():
+        result["connection_pending"] = True
+    binding = current()
+    if binding is not None:
+        result["session"] = {"process_id": binding.pid, "mode": binding.info["mode"],
+                             "created_filetime": binding.info["created_filetime"]}
+    return result
 
 
 @mcp.tool(annotations=_READ)
@@ -230,11 +240,16 @@ async def sw_compare_models(process_id: _Pid, left: str, right: str) -> dict[str
 async def sw_project_audit(process_id: _Pid, directory: str, recursive: bool = True,
                            offset: Annotated[int, Field(ge=0)] = 0,
                            limit: Annotated[int, Field(ge=1, le=100)] = 20,
-                           save_report: bool = False) -> dict[str, Any]:
-    """分页批量审查本地项目目录，临时只读打开模型，按 next_offset 继续。
+                           save_report: bool = False,
+                           fields: list[Literal["feature_health", "sketch_state", "dimensions",
+                                                "bounds_mm", "mass_g", "volume_mm3"]] | None = None,
+                           detail: Literal["issues_only", "full"] = "issues_only",
+                           dimension_limit: Annotated[int, Field(ge=1, le=2000)] = 200) -> dict[str, Any]:
+    """分页批量审查本地项目目录，fields 可一次读取特征、草图、尺寸、包围盒、体积和质量。临时只读打开模型，按 next_offset 继续。
     仅用户明确要求保存时使用 save_report，在项目目录新建本页可搜索 HTML。"""
     return await _control("project", timeout=180, process_id=process_id, directory=directory,
-                          recursive=recursive, offset=offset, limit=limit, save_report=save_report,
+                          recursive=recursive, offset=offset, limit=limit, save_report=save_report, fields=fields,
+                          detail=detail, dimension_limit=dimension_limit,
                           visible=visible())
 
 

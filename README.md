@@ -2,6 +2,12 @@
 
 让 DeepSeek Harness 或 Codex 在你已打开的 SolidWorks 窗口里查看模型、演示建模步骤、修改零件和检查装配。
 
+[1.4.1 原生参数化建模示例](docs/native-plan.md)介绍全局变量、尺寸方程、草图几何关系和特征树命名。
+
+[批量建模与验收指南](docs/batch-modeling.md)涵盖项目审查、批量改尺寸、装配坐标系对齐和按针号验收。支持先预检，执行后回读，不自动保存。
+
+[1.3.3 COM 性能对照与复测方法](docs/com-performance.md)记录了 SolidWorks 2024 上的建模、装配和针孔验收耗时。
+
 ## 能做什么
 
 | 功能 | 试着这样说 |

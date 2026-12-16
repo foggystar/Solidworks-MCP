@@ -28,6 +28,8 @@ class Preference:
     visible: bool = True
     asked: bool = False
     baseline: tuple | None = None
+    connection_pending: bool = False
+    binding: Any = None  # Per-conversation COM reference. Never share a raw proxy across threads.
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
@@ -106,8 +108,6 @@ class SessionMCP(FastMCP):
         return states[chat]
 
     async def call_tool(self, name, arguments):
-        if not self.interactive:
-            return await super().call_tool(name, arguments)
         context = self.get_context()
         try:
             context.session
@@ -120,12 +120,16 @@ class SessionMCP(FastMCP):
             params = (arguments.get("arguments") or {}) if name == "sw_call_tool" else arguments
             setting = (target == "sw_operation_mode" and isinstance(params, dict)
                        and params.get("mode") in ("visible", "background"))
-            notify = not setting and await ask_once(state, context)
+            notify = self.interactive and not setting and await ask_once(state, context)
             try:
                 if not state.visible and target in {"sw_views", "sw_pick", "sw_show_feature"}:
                     raise ToolError("后台模式不改变相机或选择集。可读取原生信息，或由用户明确切换到可见模式。")
-                # Vision workers retain this same slot through timeout cleanup.
-                modeling = isinstance(target, str) and target.startswith(("solidworks_", "cadstudio_", "design_spec_"))
+                # Async CAD workers own this slot until their COM cleanup finishes, even
+                # if the MCP request has already been cancelled.
+                modeling = isinstance(target, str) and (
+                    (target.startswith(("solidworks_", "cadstudio_", "design_spec_"))
+                     and target != "solidworks_inspect_hole_features")
+                    or target == "sw_model_snapshot")
                 if modeling and not cad_slot.acquire(blocking=False):
                     raise ToolError("SolidWorks 操作仍在进行，请稍后重试")
                 try:

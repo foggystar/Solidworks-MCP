@@ -27,7 +27,7 @@ import time
 from contextlib import redirect_stdout
 from enum import Enum
 from pathlib import Path
-from typing import Any, Dict, Literal, Optional
+from typing import Annotated, Any, Dict, Literal, Optional
 
 from mcp.server.fastmcp import Context
 from mcp.server.fastmcp.exceptions import ToolError
@@ -57,7 +57,12 @@ from scripts.sw_preflight import missing_com_dependencies, solidworks_installed 
 from scripts.core.execution import normalize_tool_payload  # noqa: E402
 from artifact_access import ArtifactAccess, MAX_INLINE  # noqa: E402
 from document_identity import has_bound_document, verify_bound_document  # noqa: E402
-from operation_mode import INSTRUCTIONS, SessionMCP, visible as visible_mode  # noqa: E402
+from instance import connection_pending, current as current_binding, selected as selected_binding  # noqa: E402
+from operation_mode import INSTRUCTIONS, SessionMCP, cad_slot  # noqa: E402
+from scripts.sw_com import CommandRestoreError, command_batch  # noqa: E402
+from scripts.sw_cancellation import OperationStopped, checkpoint, operation_budget  # noqa: E402
+import batch  # noqa: E402
+from scripts import sw_equations, sw_profile  # noqa: E402
 
 
 pythoncom = None
@@ -198,11 +203,9 @@ def _load_automation_modules() -> None:
     _automation_loaded = True
 
 
-def _session_connect(*args, **kwargs):
-    from scripts.sw_connect import connect_solidworks
-    if not visible_mode() and len(args) < 3:
-        kwargs["visible"] = False
-    return connect_solidworks(*args, **kwargs)
+def _session_connect(*, visible=True, **kwargs):
+    from instance import connect
+    return connect(visible_flag=visible, **kwargs)
 
 
 mcp = SessionMCP(
@@ -304,10 +307,24 @@ class BaseInput(BaseModel):
 
 
 class SolidWorksConnectInput(BaseInput):
-    """Input for connecting to SolidWorks."""
+    """Bind one SolidWorks process to the current conversation."""
+
+    mode: Literal["auto", "existing", "isolated"] = Field(
+        default="auto", description="auto reuses a binding, selects a unique process or launches if absent. "
+        "existing never launches. isolated requires a new PID, reused on subsequent calls.")
+    process_id: int | None = Field(default=None, gt=0, le=4294967295, strict=True,
+                                   description="Explicit existing PID. Never start a substitute if it is missing.")
+    reconnect: bool = Field(default=False, strict=True,
+                            description="Re-select explicitly. With isolated this requests a fresh instance.")
+
+    @model_validator(mode="after")
+    def check_connection(self):
+        if self.mode == "isolated" and self.process_id is not None:
+            raise ValueError("isolated cannot target an existing PID")
+        return self
 
     visible: bool = Field(default=True, description="Whether a newly started SolidWorks instance should be visible.")
-    wait_seconds: int = Field(default=5, ge=0, le=60, description="Seconds to wait after starting SolidWorks.")
+    wait_seconds: int = Field(default=45, ge=0, le=120, description="Readiness timeout after activation. Zero disables the isolated executable fallback.")
     version: Optional[int] = Field(default=None, ge=2010, le=2035, description="Optional target SolidWorks year; reject a different connected version.")
     response_format: ResponseFormat = Field(default=ResponseFormat.JSON, description="Return format.")
 
@@ -626,6 +643,8 @@ class SolidWorksHealthCheckInput(BaseInput):
     """Input for checking the local SolidWorks automation environment."""
 
     start_solidworks: bool = Field(default=False, description="Start/connect SolidWorks for a live COM check.")
+    probe_channels: bool = Field(default=False, description="Passively test main, vision and native binding without Dispatch activation.")
+    process_id: int | None = Field(default=None, gt=0, description="Target existing PID for passive probes.")
     check_motion_type_library: bool = Field(default=True, description="Check for swmotionstudy.tlb availability.")
     response_format: ResponseFormat = Field(default=ResponseFormat.JSON, description="Return format.")
 
@@ -634,7 +653,7 @@ class SolidWorksSketchOnPlaneInput(BaseInput):
     """Input for sketching on a plane and creating a boss extrude."""
 
     plane_name: str = Field(default="Front Plane", description="Sketch plane, English or Chinese name.")
-    shape: Literal["circle", "rectangle", "corner_rectangle", "slot", "polygon"] = Field(
+    shape: Literal["circle", "rectangle", "corner_rectangle", "slot", "polygon", "profile"] = Field(
         default="circle", description="Profile shape to draw."
     )
     center_x_mm: float = Field(default=0.0, description="Profile center X on the sketch plane, mm.")
@@ -656,7 +675,17 @@ class SolidWorksSketchOnPlaneInput(BaseInput):
         default=False,
         description="Fully define the sketch and return its driving dimension names for later in-place edits.",
     )
-    feature_name: Optional[str] = Field(default=None, max_length=120)
+    feature_name: sw_profile.TreeName | None = Field(None, description="Native feature tree name, independent of alias.")
+    sketch_name: sw_profile.TreeName | None = Field(None, description="Native name for the new sketch.")
+    profile: sw_profile.Profile | None = Field(None, description="Named lines, circles and relations for shape=profile.")
+
+    @model_validator(mode="after")
+    def validate_custom_profile(self):
+        if (self.shape == "profile") != (self.profile is not None):
+            raise ValueError("Provide profile only and always for shape=profile")
+        if self.feature_name and self.sketch_name and self.feature_name.casefold() == self.sketch_name.casefold():
+            raise ValueError("Sketch and feature names must be distinct")
+        return self
     response_format: ResponseFormat = Field(default=ResponseFormat.JSON, description="Return format.")
 
 
@@ -785,6 +814,8 @@ class SolidWorksBoundingBoxInput(BaseInput):
 class SolidWorksInterferenceInput(BaseInput):
     """Input for running interference detection on the active assembly."""
 
+    mode: Literal["standard", "current_settings"] = Field(
+        "standard", description="Use standard options, or current_settings to run without writing options.")
     treat_subassemblies_as_components: bool = Field(default=False)
     treat_coincidence_as_interference: bool = Field(
         default=False,
@@ -1184,6 +1215,8 @@ class HoleExpectationInput(BaseInput):
 class SolidWorksHoleInspectionInput(BaseInput):
     """Input for inspecting B-Rep holes and optional expected positions."""
 
+    geometry_scope: batch.GeometryScope | None = None
+    timeout_seconds: batch.TimeoutSeconds = 180
     expected_holes: list[HoleExpectationInput] = Field(default_factory=list)
     position_tolerance_mm: float = Field(default=0.1, gt=0.0, le=10.0)
     diameter_tolerance_mm: float = Field(default=0.05, gt=0.0, le=10.0)
@@ -1299,10 +1332,14 @@ class SolidWorksMotionValidationInput(BaseInput):
     response_format: ResponseFormat = Field(default=ResponseFormat.JSON, description="Return format.")
 
 
+_com_thread = threading.local()
+
+
 def _coinitialize() -> None:
-    """Initialize COM for the current MCP worker thread."""
-    if pythoncom is not None:
+    """Initialize once per worker thread so the session's COM apartment stays alive."""
+    if pythoncom is not None and not getattr(_com_thread, "initialized", False):
         pythoncom.CoInitialize()
+        _com_thread.initialized = True
 
 
 def _active_model_required():
@@ -1348,6 +1385,16 @@ def _active_edit_model(component_ref=""):
     if component_model is None:
         raise RuntimeError(f"无法读取组件文档: {reference}")
     return sw, component_model, "component"
+
+
+def _run_active(operation, response_format, resolve, *args):
+    """Resolve the live target under the CAD lock, and restore the host before returning."""
+    def op():
+        target = resolve(*args)
+        with command_batch(target[0]):
+            return operation(*target)
+
+    return _run_locked(op, response_format)
 
 
 def _model_summary(model) -> Dict[str, Any]:
@@ -1437,10 +1484,24 @@ def _tool_error(exc: Exception, response_format: ResponseFormat = ResponseFormat
             "components are resolved, and file paths are absolute Windows paths."
         ),
     }
+    if isinstance(getattr(exc, "cleanup", None), dict):
+        payload.update(cleanup=exc.cleanup, changes_possible=True, retryable=False,
+                       suggestion="检查清理结果和文档状态，不要自动重放写入。")
     code = getattr(exc, "code", None)
     if code:
         payload["error_code"] = str(code)
         payload["retryable"] = False
+        if isinstance(exc, CommandRestoreError):
+            payload["changes_possible"] = True
+            payload["suggestion"] = "检查 SolidWorks 命令状态和实际文档，禁止自动重放写入。"
+        if isinstance(exc, OperationStopped):
+            payload["suggestion"] = "核对文档状态和实体筛选条件，不要自动重放写入。"
+        if getattr(exc, "stage", None) in {"attach", "verify", "launch", "locking", "ready"}:
+            payload["stage"] = exc.stage
+            payload["suggestion"] = (
+                "先用 sw_windows 核对进程和文档，再显式调用 solidworks_connect。"
+                "指定 process_id 可避免误选。已有绑定失效时加 reconnect=true，不要重复启动或重放操作。"
+            )
         if str(code) == "SW_HOLE_NOT_CREATED":
             payload["diagnostics"] = exc.diagnostics
             payload["suggestion"] = (
@@ -1934,37 +1995,20 @@ def cadstudio_create_ocp_surface(params: CadStudioOcpSurfaceInput) -> str:
 @mcp.tool(
     name="solidworks_connect",
     title="Connect to SolidWorks",
-    annotations={
-        "readOnlyHint": True,
-        "destructiveHint": False,
-        "idempotentHint": True,
-        "openWorldHint": False,
-    },
+    annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
 )
 def solidworks_connect(params: SolidWorksConnectInput = SolidWorksConnectInput()) -> str:
-    """Connect to a running SolidWorks instance or start one; return the SolidWorks version (revision) and active document status."""
+    """连接或切换 SolidWorks 实例，按 PID 绑定当前会话。auto 自动选择，existing 仅附着，isolated 独立实例。"""
 
     def op():
-        kwargs = {"wait_seconds": params.wait_seconds, "visible": params.visible}
-        if params.version is not None:
-            kwargs["version"] = params.version
-        sw, model = connect_solidworks(**kwargs)
-        try:
-            process_id = int(get_com_member(sw, "GetProcessID"))
-            if process_id <= 0:
-                process_id = None
-        except Exception:
-            process_id = None
-        revision = str(get_com_member(sw, "RevisionNumber"))
-        try:
-            year = int(revision.split(".", 1)[0]) + 1992
-        except (ValueError, IndexError):
-            year = None
+        sw, model, info = connect_solidworks(
+            mode=params.mode, process_id=params.process_id, reconnect=params.reconnect, explicit=True,
+            visible=params.visible, version=params.version, wait_seconds=params.wait_seconds, return_metadata=True)
         return {
-            "status": "ok",
-            "revision": revision,
-            "year": year,
-            "process_id": process_id,
+            "status": "ok", "revision": info["actual_revision"], "year": info["actual_version"],
+            "process_id": info["process_id"], "mode": info["mode"], "method": info["method"],
+            "reused": info["reused"], "launched_now": info["started_by_cad_studio"] and not info["reused"],
+            "created_filetime": info["created_filetime"],
             "active_document": _model_summary(model) if model else None,
         }
 
@@ -2056,6 +2100,10 @@ def solidworks_health_check(params: SolidWorksHealthCheckInput = SolidWorksHealt
             "missing_com_dependencies": missing,
             "solidworks_detected": solidworks_installed(),
             "server_path": str(SERVER_DIR / "server.py"),
+            "binding": dict(current_binding().info) if current_binding() else None,
+            "connection_pending": connection_pending(),
+            "plugin_version": json.loads((REPO_DIR / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))["version"]
+                if (REPO_DIR / ".codex-plugin/plugin.json").exists() else None,
         }
         if params.check_motion_type_library and not missing:
             _load_automation_modules()
@@ -2065,9 +2113,10 @@ def solidworks_health_check(params: SolidWorksHealthCheckInput = SolidWorksHealt
         elif params.check_motion_type_library:
             checks["motion_type_library"] = None
             checks["motion_type_library_ready"] = False
-        if params.start_solidworks and not missing:
+        if params.start_solidworks and not missing and not connection_pending():
             _load_automation_modules()
-            sw, model = connect_solidworks(wait_seconds=1)
+            sw, model = connect_solidworks(wait_seconds=1, process_id=params.process_id, explicit=current_binding() is None)
+            checks["binding"] = dict(current_binding().info) if current_binding() else None
             checks["solidworks_revision"] = get_com_member(sw, "RevisionNumber")
             checks["active_document"] = _model_summary(model) if model else None
             try:
@@ -2081,6 +2130,13 @@ def solidworks_health_check(params: SolidWorksHealthCheckInput = SolidWorksHealt
             except Exception as error:
                 checks["resource_status_error"] = str(error)
         issues = []
+        if connection_pending():
+            issues.append("上次连接未成功，模型操作已暂停。请核对窗口并重新调用 solidworks_connect。")
+        if (params.probe_channels or params.process_id) and not missing:
+            from scripts.sw_diagnostics import probe_channels
+            checks["channels"] = probe_channels(params.process_id, binding=None if connection_pending() else current_binding())
+            if checks["channels"]["status"] != "ok":
+                issues.append("通道检查未通过，请核对 PID 和桌面权限。未绑定时可用 solidworks_connect(mode=auto, process_id=目标PID)。")
         if checks["missing_com_dependencies"]:
             issues.append("Missing Python COM dependencies.")
         if not checks["solidworks_detected"]:
@@ -2096,7 +2152,7 @@ def solidworks_health_check(params: SolidWorksHealthCheckInput = SolidWorksHealt
     return _run_locked(op, params.response_format, load_automation=False)
 
 
-def _enumerate_solidworks_windows():
+def _enumerate_solidworks_windows(process_id):
     """
     枚举 SolidWorks 顶层窗口，找出疑似模态对话框。
 
@@ -2106,6 +2162,7 @@ def _enumerate_solidworks_windows():
     """
     try:
         import win32gui  # type: ignore
+        import win32process
     except Exception:
         return None, [], "win32gui 不可用，无法枚举窗口（pywin32 未安装或不完整）"
 
@@ -2115,7 +2172,8 @@ def _enumerate_solidworks_windows():
     def visit(handle, _param):
         """@brief EnumWindows 回调，按窗口标题归类。"""
         nonlocal main_window
-        if not win32gui.IsWindowVisible(handle):
+        if (win32process.GetWindowThreadProcessId(handle)[1] != process_id
+                or not win32gui.IsWindowVisible(handle)):
             return True
         title = win32gui.GetWindowText(handle)
         if not title:
@@ -2166,7 +2224,17 @@ def solidworks_recover(params: SolidWorksRecoverInput = SolidWorksRecoverInput()
             "server_alive": True,
         }
 
-        main_window, dialogs, window_error = _enumerate_solidworks_windows()
+        from scripts.sw_binding import check_process
+        from scripts.sw_connect import creation_time, select_process, solidworks_processes
+        binding = selected_binding()
+        if binding:
+            identity = binding.info
+        else:
+            pid = select_process(solidworks_processes(), "existing")
+            identity = dict(process_id=pid, created_filetime=str(creation_time(pid)))
+        check_process(identity)
+        probe["process_id"] = identity["process_id"]
+        main_window, dialogs, window_error = _enumerate_solidworks_windows(identity["process_id"])
         probe["main_window"] = main_window
         probe["blocking_dialogs"] = dialogs
         if window_error:
@@ -2184,6 +2252,8 @@ def solidworks_recover(params: SolidWorksRecoverInput = SolidWorksRecoverInput()
                     try:
                         # WM_CLOSE 等价于点击标题栏关闭；不自动按"确定"，
                         # 以免在模板/覆盖确认框上做出用户未授权的选择。
+                        import win32process
+                        check_process(identity, win32process.GetWindowThreadProcessId(dialog["handle"])[1])
                         win32gui.PostMessage(dialog["handle"], win32con.WM_CLOSE, 0, 0)
                         dismissed.append(dialog["title"])
                     except Exception as exc:
@@ -2199,7 +2269,8 @@ def solidworks_recover(params: SolidWorksRecoverInput = SolidWorksRecoverInput()
                     try:
                         _load_automation_modules()
                         _coinitialize()
-                        sw, model = connect_solidworks(wait_seconds=1)
+                        check_process(identity)
+                        sw, model = connect_solidworks(mode="existing", process_id=identity["process_id"], wait_seconds=1)
                         com_detail = {
                             "revision": get_com_member(sw, "RevisionNumber"),
                             "active_document": _model_summary(model) if model else None,
@@ -2273,19 +2344,20 @@ def solidworks_create_basic_part(params: SolidWorksCreateBasicPartInput) -> str:
     def op():
         sw, _ = connect_solidworks(wait_seconds=1)
         model = new_document(sw, "part")
-        with sketch(model, params.plane_name) as sketch_name:
-            if params.shape == BasicPartShape.CYLINDER:
-                sketch_circle(model, 0.0, 0.0, mm(params.radius_mm))
-            elif params.shape == BasicPartShape.BOX:
-                sketch_rectangle(model, 0.0, 0.0, mm(params.width_mm), mm(params.height_mm))
-            else:
-                raise ValueError(f"Unsupported shape: {params.shape}")
-            from scripts.sw_sketch_quality import fully_define_sketch
-            sketch_quality = fully_define_sketch(model)
-        feature = extrude_boss(model, sketch_name, mm(params.depth_mm))
-        appearance_ok = None
-        if params.color:
-            appearance_ok = set_document_appearance(model, params.color)
+        with command_batch(sw):
+            with sketch(model, params.plane_name) as sketch_name:
+                if params.shape == BasicPartShape.CYLINDER:
+                    sketch_circle(model, 0.0, 0.0, mm(params.radius_mm))
+                elif params.shape == BasicPartShape.BOX:
+                    sketch_rectangle(model, 0.0, 0.0, mm(params.width_mm), mm(params.height_mm))
+                else:
+                    raise ValueError(f"Unsupported shape: {params.shape}")
+                from scripts.sw_sketch_quality import fully_define_sketch
+                sketch_quality = fully_define_sketch(model)
+            feature = extrude_boss(model, sketch_name, mm(params.depth_mm))
+            appearance_ok = None
+            if params.color:
+                appearance_ok = set_document_appearance(model, params.color)
         save_ok = None
         if params.output_path:
             save_ok = save_document(model, params.output_path)
@@ -2320,7 +2392,7 @@ def _edge_spec_from(params) -> Dict[str, Any]:
     return spec
 
 
-def _run_feature_with_edges(params, edge_spec, create_feature):
+def _run_feature_with_edges(model, params, edge_spec, create_feature):
     """
     Select edges by geometry, then create an edge-based feature.
 
@@ -2329,7 +2401,6 @@ def _run_feature_with_edges(params, edge_spec, create_feature):
     create the feature when nothing matched, and always clears the selection
     afterwards so the next tool starts from a known state.
     """
-    sw, model = _active_part_required()
     selection = select_edges(model, edge_spec)
 
     payload: Dict[str, Any] = {
@@ -2394,8 +2465,7 @@ def solidworks_list_edges(params: SolidWorksEdgeInspectionInput = SolidWorksEdge
     is edited.
     """
 
-    def op():
-        sw, model = _active_part_required()
+    def op(sw, model):
         descriptors, errors = iter_model_edges(model)
         if not descriptors:
             return {
@@ -2448,7 +2518,7 @@ def solidworks_list_edges(params: SolidWorksEdgeInspectionInput = SolidWorksEdge
             "errors": (errors + [item for descriptor in descriptors for item in descriptor.get("errors", [])])[:10],
         }
 
-    return _run_locked(op, params.response_format)
+    return _run_active(op, params.response_format, _active_part_required)
 
 
 @mcp.tool(
@@ -2463,81 +2533,127 @@ def solidworks_sketch_and_extrude(params: SolidWorksSketchOnPlaneInput) -> str:
     from it, so the sketch object reference is never lost between calls.
     """
 
-    def op():
-        sw, model = _active_part_required()
+    def op(sw, model):
+        from scripts.sw_camera import check_active
+        from scripts.sw_inspection import configuration
+        from scripts.sw_step_cleanup import PendingExtrusion
 
-        if params.shape == "circle" and params.radius_mm is None:
-            raise ValueError("shape='circle' requires radius_mm.")
-        if params.shape == "rectangle" and (params.width_mm is None or params.height_mm is None):
-            raise ValueError("shape='rectangle' requires width_mm and height_mm.")
-        if params.shape == "corner_rectangle" and (params.corner_x2_mm is None or params.corner_y2_mm is None):
-            raise ValueError("shape='corner_rectangle' requires corner_x2_mm and corner_y2_mm.")
-        if params.shape == "slot" and (params.slot_end_x_mm is None or params.slot_end_y_mm is None):
-            raise ValueError("shape='slot' requires slot_end_x_mm, slot_end_y_mm and radius_mm.")
-        if params.shape == "slot" and params.radius_mm is None:
-            raise ValueError("shape='slot' requires radius_mm (slot half-width).")
+        config = configuration(model)
+        path = get_com_member(model, "GetPathName")
 
-        with sketch(model, params.plane_name) as sketch_ref:
-            if params.shape == "circle":
-                sketch_circle(model, mm(params.center_x_mm), mm(params.center_y_mm), mm(params.radius_mm))
-            elif params.shape == "rectangle":
-                sketch_rectangle(model, mm(params.center_x_mm), mm(params.center_y_mm),
-                                 mm(params.width_mm), mm(params.height_mm))
-            elif params.shape == "corner_rectangle":
-                sketch_corner_rectangle(model, mm(params.center_x_mm), mm(params.center_y_mm),
-                                        mm(params.corner_x2_mm), mm(params.corner_y2_mm))
-            elif params.shape == "slot":
-                sketch_slot(model, mm(params.center_x_mm), mm(params.center_y_mm),
-                            mm(params.slot_end_x_mm), mm(params.slot_end_y_mm), mm(params.radius_mm))
-            elif params.shape == "polygon":
-                sketch_polygon(model, mm(params.center_x_mm), mm(params.center_y_mm),
-                               mm(params.radius_mm or 10.0), params.sides)
-            sketch_quality = None
-            if params.fully_define:
-                from scripts.sw_sketch_quality import fully_define_sketch
-                try:
-                    sketch_quality = fully_define_sketch(model)
-                except Exception as error:
-                    sketch_quality = {"status": "error", "error": str(error)}
+        def guard():
+            check_active(sw, model)
+            if configuration(model) != config or get_com_member(model, "GetPathName") != path:
+                raise RuntimeError("Active part or configuration changed")
 
-        if params.midplane and params.cut:
-            feature = extrude_cut_midplane(model, sketch_ref, mm(params.depth_mm))
-        elif params.midplane:
-            feature = extrude_midplane(model, sketch_ref, mm(params.depth_mm))
-        elif params.cut:
-            feature = extrude_cut(model, sketch_ref, mm(params.depth_mm), direction=params.direction, flip=params.flip)
-        else:
-            feature = extrude_boss(model, sketch_ref, mm(params.depth_mm), direction=params.direction)
+        pending = PendingExtrusion(model, guard)
+        try:
+            result = _sketch_and_extrude(model, params, pending)
+        except Exception as exc:
+            if pending.before is not None:
+                exc.cleanup = pending.cleanup()
+            raise
+        if result["status"] == "error":
+            result.update(cleanup=pending.cleanup(), changes_possible=True, retryable=False)
+        return result
 
-        if feature is None:
-            return {
-                "status": "error",
-                "shape": params.shape,
-                "feature_created": False,
-                "sketch_name": str(sketch_ref),
-                "suggestion": (
-                    "The sketch was created but the feature did not build. Check that the profile is "
-                    "closed and does not self-intersect, and that the depth is non-zero in the "
-                    "extrude direction."
-                ),
-            }
+    return _run_active(op, params.response_format, _active_part_required)
 
+
+def _sketch_and_extrude(model, params, pending):
+    if params.shape == "circle" and params.radius_mm is None:
+        raise ValueError("shape='circle' requires radius_mm.")
+    if params.shape == "rectangle" and (params.width_mm is None or params.height_mm is None):
+        raise ValueError("shape='rectangle' requires width_mm and height_mm.")
+    if params.shape == "corner_rectangle" and (params.corner_x2_mm is None or params.corner_y2_mm is None):
+        raise ValueError("shape='corner_rectangle' requires corner_x2_mm and corner_y2_mm.")
+    if params.shape == "slot" and (params.slot_end_x_mm is None or params.slot_end_y_mm is None):
+        raise ValueError("shape='slot' requires slot_end_x_mm, slot_end_y_mm and radius_mm.")
+    if params.shape == "slot" and params.radius_mm is None:
+        raise ValueError("shape='slot' requires radius_mm (slot half-width).")
+
+    sw_profile.reserve_names(model, params, set())
+    relation_evidence = None
+    pending.begin()
+    with sketch(model, params.plane_name) as sketch_ref:
+        pending.track_sketch(sketch_ref)
+        if params.shape == "profile":
+            relation_evidence = sw_profile.draw_profile(model, params.profile)
+        elif params.shape == "circle":
+            sketch_circle(model, mm(params.center_x_mm), mm(params.center_y_mm), mm(params.radius_mm))
+        elif params.shape == "rectangle":
+            sketch_rectangle(model, mm(params.center_x_mm), mm(params.center_y_mm),
+                             mm(params.width_mm), mm(params.height_mm))
+        elif params.shape == "corner_rectangle":
+            sketch_corner_rectangle(model, mm(params.center_x_mm), mm(params.center_y_mm),
+                                    mm(params.corner_x2_mm), mm(params.corner_y2_mm))
+        elif params.shape == "slot":
+            sketch_slot(model, mm(params.center_x_mm), mm(params.center_y_mm),
+                        mm(params.slot_end_x_mm), mm(params.slot_end_y_mm), mm(params.radius_mm))
+        elif params.shape == "polygon":
+            sketch_polygon(model, mm(params.center_x_mm), mm(params.center_y_mm),
+                           mm(params.radius_mm or 10.0), params.sides)
+        sketch_quality = None
+        if params.fully_define:
+            from scripts.sw_sketch_quality import fully_define_sketch
+            sketch_quality = fully_define_sketch(model)
+
+    pending.guard()
+    checkpoint()
+    if params.midplane and params.cut:
+        feature = extrude_cut_midplane(model, sketch_ref, mm(params.depth_mm))
+    elif params.midplane:
+        feature = extrude_midplane(model, sketch_ref, mm(params.depth_mm))
+    elif params.cut:
+        feature = extrude_cut(model, sketch_ref, mm(params.depth_mm), direction=params.direction, flip=params.flip)
+    else:
+        feature = extrude_boss(model, sketch_ref, mm(params.depth_mm), direction=params.direction)
+
+    if feature is None:
         return {
-            "status": "ok",
+            "status": "error",
             "shape": params.shape,
-            "feature_created": True,
-            "feature_name": get_com_member(feature, "Name"),
+            "feature_created": False,
             "sketch_name": str(sketch_ref),
-            "depth_mm": params.depth_mm,
-            "operation": "cut" if params.cut else ("midplane" if params.midplane else "boss"),
-            "fully_defined": bool(sketch_quality and sketch_quality.get("status") == "pass"),
-            "sketch_quality": sketch_quality,
-            "dimensions": list_feature_dimensions(model, str(sketch_ref)),
-            "feature_dimensions": list_feature_dimensions(model, str(get_com_member(feature, "Name"))),
-            "document": _model_summary(model),
+            "suggestion": (
+                "The sketch was created but the feature did not build. Check that the profile is "
+                "closed and does not self-intersect, and that the depth is non-zero in the "
+                "extrude direction."
+            ),
         }
 
-    return _run_locked(op, params.response_format)
+    pending.track_extrusion(feature)
+    pending.guard()
+    checkpoint()
+    sketch_name = sw_profile.name_sketch(model, sketch_ref, params.sketch_name)
+    feature_name = sw_profile.rename(feature, params.feature_name)
+    if params.feature_name or params.sketch_name or relation_evidence:
+        if not get_com_member(model, "EditRebuild3"):
+            raise RuntimeError("Cannot rebuild named feature")
+        if relation_evidence:
+            sw_profile.verify_sketch(model, sketch_name, relation_evidence)
+        if params.sketch_name and sketch_quality and sketch_quality.get("status") == "pass":
+            from scripts.sw_sketch_quality import inspect_sketch
+            named = get_com_member(model, "FeatureByName", sketch_name)
+            sketch_quality = inspect_sketch(get_com_member(named, "GetSpecificFeature2"))
+    if params.fully_define and (not sketch_quality or sketch_quality.get("status") != "pass"):
+        raise RuntimeError("Sketch did not fully define")
+    return {
+        "status": "ok",
+        "shape": params.shape,
+        "feature_created": True,
+        "feature_name": feature_name,
+        "sketch_name": sketch_name,
+        "relations": relation_evidence,
+        "depth_mm": params.depth_mm,
+        "operation": "cut" if params.cut else ("midplane" if params.midplane else "boss"),
+        "fully_defined": bool(sketch_quality and sketch_quality.get("status") == "pass"),
+        "sketch_quality": sketch_quality,
+        "dimensions": list_feature_dimensions(model, sketch_name,
+                                              created_feature=getattr(sketch_ref, "feature", None)),
+        "feature_dimensions": list_feature_dimensions(model, str(feature_name), created_feature=feature),
+        "document": _model_summary(model),
+    }
 
 
 @mcp.tool(
@@ -2548,8 +2664,7 @@ def solidworks_sketch_and_extrude(params: SolidWorksSketchOnPlaneInput) -> str:
 def solidworks_extrude_sketch(params: SolidWorksExtrudeSketchInput) -> str:
     """Extrude an existing sketch, so a deleted feature can be recreated without redrawing or rebuilding."""
 
-    def op():
-        _sw, model, scope = _active_edit_model(params.component)
+    def op(_sw, model, scope):
         depth = mm(params.depth_mm)
         if params.cut and params.midplane:
             feature = extrude_cut_midplane(model, params.sketch_name, depth, direction=params.direction, flip=params.flip)
@@ -2575,13 +2690,13 @@ def solidworks_extrude_sketch(params: SolidWorksExtrudeSketchInput) -> str:
             "feature_name": feature_name,
             "sketch_name": params.sketch_name,
             "operation": "cut" if params.cut else ("midplane" if params.midplane else "boss"),
-            "dimensions": list_feature_dimensions(model, feature_name),
+            "dimensions": list_feature_dimensions(model, feature_name, created_feature=feature),
             "scope": scope,
             "component": params.component or None,
             "document": _model_summary(model),
         }
 
-    return _run_locked(op, params.response_format)
+    return _run_active(op, params.response_format, _active_edit_model, params.component)
 
 
 @mcp.tool(
@@ -2592,8 +2707,7 @@ def solidworks_extrude_sketch(params: SolidWorksExtrudeSketchInput) -> str:
 def solidworks_revolve(params: SolidWorksRevolveInput) -> str:
     """Revolve a sketch profile about an axis to create a solid of revolution."""
 
-    def op():
-        sw, model = _active_part_required()
+    def op(sw, model):
         feature = revolve_boss(model, params.sketch_name, math.radians(params.angle_deg),
                                params.axis_sketch_name)
         if feature is None:
@@ -2613,7 +2727,7 @@ def solidworks_revolve(params: SolidWorksRevolveInput) -> str:
             "document": _model_summary(model),
         }
 
-    return _run_locked(op, params.response_format)
+    return _run_active(op, params.response_format, _active_part_required)
 
 
 @mcp.tool(
@@ -2629,14 +2743,14 @@ def solidworks_fillet(params: SolidWorksFilletInput) -> str:
     this tool selects by B-Rep geometry instead.
     """
 
-    def op():
+    def op(_sw, model):
         edge_spec = _edge_spec_from(params)
         return _run_feature_with_edges(
-            params, edge_spec,
+            model, params, edge_spec,
             lambda model, selection: fillet(model, mm(params.radius_mm)),
         )
 
-    return _run_locked(op, params.response_format)
+    return _run_active(op, params.response_format, _active_part_required)
 
 
 @mcp.tool(
@@ -2647,14 +2761,14 @@ def solidworks_fillet(params: SolidWorksFilletInput) -> str:
 def solidworks_chamfer(params: SolidWorksChamferInput) -> str:
     """Chamfer the edges that match geometric filters (axis, convexity)."""
 
-    def op():
+    def op(_sw, model):
         edge_spec = _edge_spec_from(params)
         return _run_feature_with_edges(
-            params, edge_spec,
+            model, params, edge_spec,
             lambda model, selection: chamfer(model, mm(params.distance_mm), params.angle_deg),
         )
 
-    return _run_locked(op, params.response_format)
+    return _run_active(op, params.response_format, _active_part_required)
 
 
 @mcp.tool(
@@ -2665,8 +2779,7 @@ def solidworks_chamfer(params: SolidWorksChamferInput) -> str:
 def solidworks_shell(params: SolidWorksShellInput) -> str:
     """Hollow out the active part with a uniform wall thickness."""
 
-    def op():
-        sw, model = _active_part_required()
+    def op(sw, model):
         faces = None
         if params.face_to_remove:
             try:
@@ -2702,7 +2815,7 @@ def solidworks_shell(params: SolidWorksShellInput) -> str:
             "open_face": params.face_to_remove,
         }
 
-    return _run_locked(op, params.response_format)
+    return _run_active(op, params.response_format, _active_part_required)
 
 
 @mcp.tool(
@@ -2713,49 +2826,52 @@ def solidworks_shell(params: SolidWorksShellInput) -> str:
 def solidworks_pattern(params: SolidWorksPatternInput) -> str:
     """Create a linear or circular pattern of an existing feature (e.g. a hole or boss)."""
 
-    def op():
-        sw, model = _active_part_required()
-        if params.pattern_type == "linear":
-            direction = {"x": (1.0, 0.0, 0.0), "y": (0.0, 1.0, 0.0), "z": (0.0, 0.0, 1.0)}[params.direction]
-            feature = linear_pattern(
-                model, params.feature_name,
-                direction[0], direction[1], direction[2],
-                mm(params.spacing_mm), params.count,
-            )
-        else:
-            if not params.axis_name:
-                return {
-                    "status": "error",
-                    "suggestion": "Circular pattern requires axis_name (a reference axis or a circular edge).",
-                }
-            feature = circular_pattern(
-                model, params.feature_name, params.axis_name,
-                math.radians(params.angle_deg), params.count, params.equal_spacing,
-            )
-        try:
-            model.ClearSelection2(True)
-        except Exception:
-            pass
-        if feature is None:
+    def op(_, model):
+        return _pattern(model, params)
+
+    return _run_active(op, params.response_format, _active_part_required)
+
+
+def _pattern(model, params):
+    if params.pattern_type == "linear":
+        direction = {"x": (1.0, 0.0, 0.0), "y": (0.0, 1.0, 0.0), "z": (0.0, 0.0, 1.0)}[params.direction]
+        feature = linear_pattern(
+            model, params.feature_name,
+            direction[0], direction[1], direction[2],
+            mm(params.spacing_mm), params.count,
+        )
+    else:
+        if not params.axis_name:
             return {
                 "status": "error",
-                "feature_created": False,
-                "suggestion": (
-                    f"Pattern failed for feature {params.feature_name!r}. Confirm the feature name exists "
-                    "(solidworks_inspect_configurations or the FeatureManager tree) and that the seed "
-                    "feature has a valid direction/axis."
-                ),
+                "suggestion": "Circular pattern requires axis_name (a reference axis or a circular edge).",
             }
+        feature = circular_pattern(
+            model, params.feature_name, params.axis_name,
+            math.radians(params.angle_deg), params.count, params.equal_spacing,
+        )
+    try:
+        model.ClearSelection2(True)
+    except Exception:
+        pass
+    if feature is None:
         return {
-            "status": "ok",
-            "feature_created": True,
-            "feature_name": get_com_member(feature, "Name"),
-            "pattern_type": params.pattern_type,
-            "count": params.count,
-            "seed_feature": params.feature_name,
+            "status": "error",
+            "feature_created": False,
+            "suggestion": (
+                f"Pattern failed for feature {params.feature_name!r}. Confirm the feature name exists "
+                "(solidworks_inspect_configurations or the FeatureManager tree) and that the seed "
+                "feature has a valid direction/axis."
+            ),
         }
-
-    return _run_locked(op, params.response_format)
+    return {
+        "status": "ok",
+        "feature_created": True,
+        "feature_name": sw_profile.rename(feature, getattr(params, "pattern_name", None)),
+        "pattern_type": params.pattern_type,
+        "count": params.count,
+        "seed_feature": params.feature_name,
+    }
 
 
 @mcp.tool(
@@ -2766,8 +2882,7 @@ def solidworks_pattern(params: SolidWorksPatternInput) -> str:
 def solidworks_mirror_feature(params: SolidWorksMirrorInput) -> str:
     """Mirror an existing feature about a reference plane."""
 
-    def op():
-        sw, model = _active_part_required()
+    def op(sw, model):
         feature = mirror_feature(model, params.feature_name, params.mirror_plane_name)
         try:
             model.ClearSelection2(True)
@@ -2790,7 +2905,7 @@ def solidworks_mirror_feature(params: SolidWorksMirrorInput) -> str:
             "source_feature": params.feature_name,
         }
 
-    return _run_locked(op, params.response_format)
+    return _run_active(op, params.response_format, _active_part_required)
 
 
 @mcp.tool(
@@ -2805,8 +2920,7 @@ def solidworks_mass_properties(params: SolidWorksMassPropertiesInput = SolidWork
     so the reported mass is flagged as unreliable rather than silently returned as fact.
     """
 
-    def op():
-        sw, model = _active_model_required()
+    def op(sw, model):
         result = collect_mass_properties(model, density_kg_m3=params.density_kg_m3)
         result["status"] = "warn" if result.get("errors") else "ok"
         result["document"] = _model_summary(model)
@@ -2817,7 +2931,7 @@ def solidworks_mass_properties(params: SolidWorksMassPropertiesInput = SolidWork
             )
         return result
 
-    return _run_locked(op, params.response_format)
+    return _run_active(op, params.response_format, _active_model_required)
 
 
 @mcp.tool(
@@ -2831,33 +2945,34 @@ def solidworks_bounding_box(params: SolidWorksBoundingBoxInput = SolidWorksBound
     Use for rough sizing only. For dimensional tolerance checks, use exact part extents.
     """
 
-    def op():
-        sw, model = _active_model_required()
+    def op(sw, model):
         result = collect_bounding_box(model)
         result["status"] = "warn" if result.get("errors") else "ok"
         result["document"] = _model_summary(model)
         return result
 
-    return _run_locked(op, params.response_format)
+    return _run_active(op, params.response_format, _active_model_required)
 
 
 @mcp.tool(
     name="solidworks_interference_check",
     title="Check Assembly Interference",
-    annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
 )
 def solidworks_interference_check(params: SolidWorksInterferenceInput = SolidWorksInterferenceInput()) -> str:
-    """Run interference detection on the active assembly and report each interference volume.
+    """Check interference on the active assembly without reopening or saving. May set the save flag.
 
     Always requires human review: zero interferences does not prove the assembly is correct
     (suppressed components are skipped), and non-zero interferences are not always defects
     (press fits and weldments interfere by design).
     """
 
-    def op():
-        sw, asm_model = _active_assembly_required()
+    def op(sw, asm_model):
+        from scripts.sw_camera import check_active
+        check_active(sw, asm_model)
         result = inspect_interference(
             asm_model,
+            mode=params.mode,
             treat_subassemblies_as_components=params.treat_subassemblies_as_components,
             treat_coincidence_as_interference=params.treat_coincidence_as_interference,
         )
@@ -2868,7 +2983,7 @@ def solidworks_interference_check(params: SolidWorksInterferenceInput = SolidWor
         )
         return result
 
-    return _run_locked(op, params.response_format)
+    return _run_active(op, params.response_format, _active_assembly_required)
 
 
 @mcp.tool(
@@ -2883,8 +2998,7 @@ def solidworks_document_units(params: SolidWorksUnitsInput = SolidWorksUnitsInpu
     before trusting any dimension value another tool reports.
     """
 
-    def op():
-        sw, model = _active_model_required()
+    def op(sw, model):
         changes = []
 
         def read_pref(preference):
@@ -2938,7 +3052,7 @@ def solidworks_document_units(params: SolidWorksUnitsInput = SolidWorksUnitsInpu
             "note": "SolidWorks API calls always use metres and radians; these units affect display and drawings only.",
         }
 
-    return _run_locked(op, params.response_format)
+    return _run_active(op, params.response_format, _active_model_required)
 
 
 @mcp.tool(
@@ -2987,11 +3101,12 @@ def design_spec_build(params: DesignSpecBuildInput) -> str:
         except Exception:
             pass
 
-        audit = build_from_spec(
-            model, normalized,
-            apply_fillets=params.apply_fillets,
-            verify_geometry=params.verify_geometry,
-        )
+        with command_batch(sw):
+            audit = build_from_spec(
+                model, normalized,
+                apply_fillets=params.apply_fillets,
+                verify_geometry=params.verify_geometry,
+            )
 
         saved = None
         resolved_output = None
@@ -3053,8 +3168,7 @@ def solidworks_open_document(params: SolidWorksOpenDocumentInput) -> str:
 def solidworks_add_component(params: SolidWorksAddComponentInput) -> str:
     """Add an existing part/subassembly to the active assembly, optionally fixing it."""
 
-    def op():
-        sw, asm = _active_assembly_required()
+    def op(sw, asm):
         component = assembly_add_component(
             asm,
             params.path,
@@ -3078,7 +3192,7 @@ def solidworks_add_component(params: SolidWorksAddComponentInput) -> str:
             "document": _model_summary(asm),
         }
 
-    return _run_locked(op, params.response_format)
+    return _run_active(op, params.response_format, _active_assembly_required)
 
 
 @mcp.tool(
@@ -3094,8 +3208,7 @@ def solidworks_add_component(params: SolidWorksAddComponentInput) -> str:
 def solidworks_set_component_fixed(params: SolidWorksSetComponentFixedInput) -> str:
     """Fix or float a component in the active assembly by component name keyword."""
 
-    def op():
-        _sw, asm = _active_assembly_required()
+    def op(_sw, asm):
         component = find_component_by_name(asm, params.component_keyword)
         ok = _set_component_fixed(asm, component, fixed=params.fixed)
         return {
@@ -3105,7 +3218,7 @@ def solidworks_set_component_fixed(params: SolidWorksSetComponentFixedInput) -> 
             "document": _model_summary(asm),
         }
 
-    return _run_locked(op, params.response_format)
+    return _run_active(op, params.response_format, _active_assembly_required)
 
 
 @mcp.tool(
@@ -3175,8 +3288,7 @@ def solidworks_close_documents(params: SolidWorksCloseDocumentsInput = SolidWork
 def solidworks_add_coincident_mate(params: SolidWorksPlaneCoincidentMateInput) -> str:
     """Add a coincident mate between named planes/features inside two assembly components."""
 
-    def op():
-        _sw, asm = _active_assembly_required()
+    def op(_sw, asm):
         component_a = find_component_by_name(asm, params.component_a_keyword)
         component_b = find_component_by_name(asm, params.component_b_keyword)
         entity_a = get_component_feature_entity(component_a, params.feature_a_name)
@@ -3197,7 +3309,7 @@ def solidworks_add_coincident_mate(params: SolidWorksPlaneCoincidentMateInput) -
             "document": _model_summary(asm),
         }
 
-    return _run_locked(op, params.response_format)
+    return _run_active(op, params.response_format, _active_assembly_required)
 
 
 @mcp.tool(
@@ -3213,8 +3325,7 @@ def solidworks_add_coincident_mate(params: SolidWorksPlaneCoincidentMateInput) -
 def solidworks_add_distance_mate(params: SolidWorksPlaneDistanceMateInput) -> str:
     """Add a distance mate between named planes/features inside two assembly components."""
 
-    def op():
-        _sw, asm = _active_assembly_required()
+    def op(_sw, asm):
         component_a = find_component_by_name(asm, params.component_a_keyword)
         component_b = find_component_by_name(asm, params.component_b_keyword)
         entity_a = get_component_feature_entity(component_a, params.feature_a_name)
@@ -3237,7 +3348,7 @@ def solidworks_add_distance_mate(params: SolidWorksPlaneDistanceMateInput) -> st
             "document": _model_summary(asm),
         }
 
-    return _run_locked(op, params.response_format)
+    return _run_active(op, params.response_format, _active_assembly_required)
 
 
 @mcp.tool(
@@ -3253,8 +3364,7 @@ def solidworks_add_distance_mate(params: SolidWorksPlaneDistanceMateInput) -> st
 def solidworks_add_concentric_mate(params: SolidWorksConcentricMateInput) -> str:
     """Add a concentric mate between two components by locating matching cylinder faces."""
 
-    def op():
-        _sw, asm = _active_assembly_required()
+    def op(_sw, asm):
         component_a = find_component_by_name(asm, params.component_a_keyword)
         component_b = find_component_by_name(asm, params.component_b_keyword)
         mate = add_concentric_mate_by_cylinders(
@@ -3277,7 +3387,7 @@ def solidworks_add_concentric_mate(params: SolidWorksConcentricMateInput) -> str
             "document": _model_summary(asm),
         }
 
-    return _run_locked(op, params.response_format)
+    return _run_active(op, params.response_format, _active_assembly_required)
 
 
 @mcp.tool(
@@ -3293,8 +3403,7 @@ def solidworks_add_concentric_mate(params: SolidWorksConcentricMateInput) -> str
 def solidworks_set_appearance(params: SolidWorksSetAppearanceInput) -> str:
     """Set appearance color on the active document or an assembly component."""
 
-    def op():
-        _sw, model = _active_model_required()
+    def op(_sw, model):
         if params.target == AppearanceTarget.DOCUMENT:
             ok = set_document_appearance(model, params.color)
             component = None
@@ -3316,7 +3425,7 @@ def solidworks_set_appearance(params: SolidWorksSetAppearanceInput) -> str:
             "document": _model_summary(model),
         }
 
-    return _run_locked(op, params.response_format)
+    return _run_active(op, params.response_format, _active_model_required)
 
 
 @mcp.tool(
@@ -3369,13 +3478,12 @@ def solidworks_inspect_configurations(
 ) -> str:
     """Inspect configuration names and the active configuration without modifying the document."""
 
-    def op():
-        _sw, model = _active_model_required()
+    def op(_sw, model):
         result = inspect_configurations(model)
         result["document"] = _model_summary(model)
         return result
 
-    return _run_locked(op, params.response_format)
+    return _run_active(op, params.response_format, _active_model_required)
 
 
 @mcp.tool(
@@ -3386,8 +3494,7 @@ def solidworks_inspect_configurations(
 def solidworks_create_configuration(params: SolidWorksConfigurationCreateInput) -> str:
     """Create, optionally activate, rebuild, save, and read back a configuration."""
 
-    def op():
-        _sw, model = _active_model_required()
+    def op(_sw, model):
         result = create_configuration(
             model,
             params.configuration_name,
@@ -3402,7 +3509,7 @@ def solidworks_create_configuration(params: SolidWorksConfigurationCreateInput) 
         result["document"] = _model_summary(model)
         return result
 
-    return _run_locked(op, params.response_format)
+    return _run_active(op, params.response_format, _active_model_required)
 
 
 @mcp.tool(
@@ -3413,8 +3520,7 @@ def solidworks_create_configuration(params: SolidWorksConfigurationCreateInput) 
 def solidworks_activate_configuration(params: SolidWorksConfigurationActivateInput) -> str:
     """Activate an existing configuration and verify the active configuration by readback."""
 
-    def op():
-        _sw, model = _active_model_required()
+    def op(_sw, model):
         result = activate_configuration(
             model,
             params.configuration_name,
@@ -3424,7 +3530,7 @@ def solidworks_activate_configuration(params: SolidWorksConfigurationActivateInp
         result["document"] = _model_summary(model)
         return result
 
-    return _run_locked(op, params.response_format)
+    return _run_active(op, params.response_format, _active_model_required)
 
 
 @mcp.tool(
@@ -3435,8 +3541,7 @@ def solidworks_activate_configuration(params: SolidWorksConfigurationActivateInp
 def solidworks_update_dimension(params: SolidWorksDimensionUpdateInput) -> str:
     """Update an exact named dimension, rebuild, optionally save, and return before/after evidence."""
 
-    def op():
-        _sw, model, scope = _active_edit_model(params.component)
+    def op(_sw, model, scope):
         result = update_dimension_mm(
             model,
             params.dimension_name,
@@ -3451,7 +3556,7 @@ def solidworks_update_dimension(params: SolidWorksDimensionUpdateInput) -> str:
         result["document"] = _model_summary(model)
         return result
 
-    return _run_locked(op, params.response_format)
+    return _run_active(op, params.response_format, _active_edit_model, params.component)
 
 
 @mcp.tool(
@@ -3462,15 +3567,14 @@ def solidworks_update_dimension(params: SolidWorksDimensionUpdateInput) -> str:
 def solidworks_list_dimensions(params: SolidWorksDimensionListInput) -> str:
     """List named dimensions so the agent can edit geometry in place instead of rebuilding it."""
 
-    def op():
-        _sw, model, scope = _active_edit_model(params.component)
+    def op(_sw, model, scope):
         result = list_dimensions(model, limit=params.limit)
         result["scope"] = scope
         result["component"] = params.component or None
         result["document"] = _model_summary(model)
         return result
 
-    return _run_locked(op, params.response_format)
+    return _run_active(op, params.response_format, _active_edit_model, params.component)
 
 
 @mcp.tool(
@@ -3481,8 +3585,7 @@ def solidworks_list_dimensions(params: SolidWorksDimensionListInput) -> str:
 def solidworks_delete_feature(params: SolidWorksDeleteFeatureInput) -> str:
     """Delete a single feature and rebuild; use this to repair a wrong feature instead of rebuilding the model."""
 
-    def op():
-        _sw, model, scope = _active_edit_model(params.component)
+    def op(_sw, model, scope):
         result = delete_feature(model, params.feature_name, allow_sketch=params.allow_sketch)
         result["scope"] = scope
         result["component"] = params.component or None
@@ -3493,7 +3596,7 @@ def solidworks_delete_feature(params: SolidWorksDeleteFeatureInput) -> str:
         )
         return result
 
-    return _run_locked(op, params.response_format)
+    return _run_active(op, params.response_format, _active_edit_model, params.component)
 
 
 @mcp.tool(
@@ -3504,8 +3607,7 @@ def solidworks_delete_feature(params: SolidWorksDeleteFeatureInput) -> str:
 def solidworks_set_custom_properties(params: SolidWorksCustomPropertiesInput) -> str:
     """Set and read back file-level or configuration-level custom properties."""
 
-    def op():
-        _sw, model = _active_model_required()
+    def op(_sw, model):
         result = set_custom_properties(
             model,
             params.properties,
@@ -3516,7 +3618,7 @@ def solidworks_set_custom_properties(params: SolidWorksCustomPropertiesInput) ->
         result["document"] = _model_summary(model)
         return result
 
-    return _run_locked(op, params.response_format)
+    return _run_active(op, params.response_format, _active_model_required)
 
 
 @mcp.tool(
@@ -3550,8 +3652,7 @@ def solidworks_batch_export_files(params: SolidWorksBatchExportInput) -> str:
 def solidworks_export_assembly_bom(params: SolidWorksBomExportInput) -> str:
     """Export a component/property BOM CSV; the result always requires native BOM review."""
 
-    def op():
-        _sw, model = _active_assembly_required()
+    def op(_sw, model):
         result = export_assembly_bom_csv(
             model,
             params.output_path,
@@ -3561,7 +3662,7 @@ def solidworks_export_assembly_bom(params: SolidWorksBomExportInput) -> str:
         result["document"] = _model_summary(model)
         return result
 
-    return _run_locked(op, params.response_format)
+    return _run_active(op, params.response_format, _active_assembly_required)
 
 
 @mcp.tool(
@@ -3584,6 +3685,7 @@ def solidworks_pack_and_go_tool(params: SolidWorksPackAndGoInput) -> str:
             flatten=params.flatten,
             overwrite=params.overwrite,
             fallback_policy=params.fallback_policy,
+            expected_pid=int(get_com_member(_sw, "GetProcessID")),
         )
         result["document"] = _model_summary(model)
         return result
@@ -3606,7 +3708,7 @@ def solidworks_review_active(params: SolidWorksReviewInput) -> str:
 
     def op():
         _sw, model = _active_model_required()
-        report, report_path = run_review(model, params.output_dir, basename=params.basename)
+        report, report_path = run_review(model, params.output_dir, basename=params.basename, sw=_sw)
         evaluation = report.get("evaluation") or {}
         return {
             "status": "failed" if evaluation.get("status") == "fail" else "review_required" if evaluation.get("manual_review_required") else "ok",
@@ -3642,7 +3744,8 @@ def solidworks_generate_drawing(params: SolidWorksGenerateDrawingInput) -> str:
     """按 DrawingSpec 创建并重开核验工程图，导出 PDF、预览和审视报告。零件省略 modelSizeMm 时从源模型回读。SW2026 单零件可设置 views.front.orientation=auto，并用 views.sections / views.details 指定直线全剖、圆形局部放大的父视图和坐标。支持原生尺寸/基本尺寸、基准及单框/复合 GD&T（公共基准、投影公差带、轮廓偏置、CZ/SZ），原生标注限 SW2026，设计公差须明确。孔向导盲孔、贯穿柱形沉孔和直盲槽可生成原生标注及单个圆孔基准边定位。"""
 
     def op():
-        return drawing_generate_package(params.spec_path, params.output_dir, params.drawing_filename, overwrite=params.overwrite)
+        return drawing_generate_package(params.spec_path, params.output_dir, params.drawing_filename,
+                                        overwrite=params.overwrite, connector=connect_solidworks)
 
     return _run_locked(op, params.response_format)
 
@@ -3665,12 +3768,13 @@ def solidworks_review_drawing(params: SolidWorksReviewDrawingInput) -> str:
         report_path = _drawing_report_path(output_dir, params.basename)
         sw, _active = connect_solidworks(wait_seconds=1, visible=True)
         drawing_model = open_document(sw, params.drawing_path, read_only=True, silent=True, raise_on_error=True)
-        structure = drawing_inspect_structure(drawing_model)
+        with command_batch(sw):
+            structure = drawing_inspect_structure(drawing_model)
         previews = drawing_save_review_previews(
             drawing_model,
             output_dir / "previews",
             basename=params.basename,
-            views=("front", "top", "right"),
+            views=("front", "top", "right"), sw=sw,
         )
         preview_evidence = [drawing_inspect_bmp_preview(path) for path in previews]
         review = drawing_review_artifacts(
@@ -3705,12 +3809,13 @@ def solidworks_inspect_drawing(params: SolidWorksInspectDrawingInput) -> str:
         report_path = _drawing_report_path(output_dir, params.basename)
         sw, _active = connect_solidworks(wait_seconds=1, visible=True)
         drawing_model = open_document(sw, params.drawing_path, read_only=True, silent=True, raise_on_error=True)
-        structure = drawing_inspect_structure(drawing_model, paper_size_hint=params.paper_size_hint)
+        with command_batch(sw):
+            structure = drawing_inspect_structure(drawing_model, paper_size_hint=params.paper_size_hint)
         previews = drawing_save_review_previews(
             drawing_model,
             output_dir / "previews",
             basename=params.basename,
-            views=("front", "top", "right"),
+            views=("front", "top", "right"), sw=sw,
         )
         payload = {"status": structure.get("status"), "drawingPath": str(Path(params.drawing_path).resolve()), "structure": structure, "previews": [drawing_inspect_bmp_preview(path) for path in previews], "manual_review_required": True}
         report_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -3737,8 +3842,7 @@ def solidworks_create_hole_feature(params: SolidWorksHoleFeatureInput) -> str:
     so the one-sided cut extends into the body; omitting it keeps the existing direction.
     """
 
-    def op():
-        _sw, model = _active_part_required()
+    def op(_sw, model):
         blocked = _host_version_blocked(_sw, "holes_and_finishing")
         if blocked:
             return blocked
@@ -3790,7 +3894,41 @@ def solidworks_create_hole_feature(params: SolidWorksHoleFeatureInput) -> str:
         get_com_member(model, "ForceRebuild3", False)
         return {"status": "ok", "feature_evidence": evidence, "document": _model_summary(model)}
 
-    return _run_locked(op, params.response_format)
+    return _run_active(op, params.response_format, _active_part_required)
+
+
+async def _run_geometry(operation, params, response_format):
+    """Keep stdio responsive. A cancelled client must never release another thread's CAD lock."""
+    cancelled = threading.Event()
+    deadline = time.monotonic() + params.timeout_seconds
+
+    def measured():
+        with operation_budget(deadline, cancelled):
+            result = operation()
+            if result.get("status") != "error":
+                checkpoint()
+            return result
+
+    def worker():
+        if not cad_slot.acquire(blocking=False):
+            raise ToolError("SolidWorks 操作仍在进行，请稍后重试")
+        try:
+            return _run_locked(measured, response_format, timeout_seconds=0)
+        finally:
+            cad_slot.release()
+
+    try:
+        return await asyncio.wait_for(asyncio.to_thread(worker), timeout=params.timeout_seconds)
+    except asyncio.CancelledError:
+        cancelled.set()
+        raise
+    except asyncio.TimeoutError:
+        cancelled.set()
+        error = OperationStopped(timed_out=True)
+        return _result(dict(status="error", error_code=error.code, message=str(error), retryable=False,
+                            changes_possible=isinstance(params, batch.Batch) and not params.dry_run,
+                            recovery="等待当前 COM 调用和清理完成，检查实际文档。不要自动重放写入。"),
+                       response_format)
 
 
 @mcp.tool(
@@ -3803,15 +3941,23 @@ def solidworks_create_hole_feature(params: SolidWorksHoleFeatureInput) -> str:
         "openWorldHint": False,
     },
 )
-def solidworks_inspect_hole_features(params: SolidWorksHoleInspectionInput = SolidWorksHoleInspectionInput()) -> str:
-    """Read B-Rep holes, compound segments, slot arcs, and optional hole-position acceptance."""
+async def solidworks_inspect_hole_features(params: SolidWorksHoleInspectionInput = SolidWorksHoleInspectionInput()) -> str:
+    """读取 B-Rep 孔、复合孔段、槽弧和孔位。geometry_scope 可按实体名称和预期孔径限制测量。"""
 
     def op():
-        _sw, model = _active_part_required()
-        measurements = collect_geometry_measurements(model)
+        from scripts.sw_camera import check_active
+        from scripts.sw_inspection import configuration
+        from scripts.sw_review_tools.native import native_reads
+        sw, model = _active_part_required()
+        stamp, config = get_com_member(model, "GetUpdateStamp"), configuration(model)
+        with native_reads(sw):
+            measurements = collect_geometry_measurements(model, geometry_scope=params.geometry_scope)
+        check_active(sw, model)
+        if get_com_member(model, "GetUpdateStamp") != stamp or configuration(model) != config:
+            raise RuntimeError("Part changed during measurement")
         expected = [item.model_dump() for item in params.expected_holes]
         position_checks = None
-        if expected:
+        if expected and not measurements["errors"]:
             position_checks = validate_hole_positions(
                 measurements,
                 expected,
@@ -3819,13 +3965,14 @@ def solidworks_inspect_hole_features(params: SolidWorksHoleInspectionInput = Sol
                 diameter_tolerance_mm=params.diameter_tolerance_mm,
             )
         return {
-            "status": "ok" if position_checks is None or position_checks["status"] == "pass" else "failed",
+            "status": "ok" if not measurements["errors"] and (
+                position_checks is None or position_checks["status"] == "pass") else "failed",
             "measurements": measurements,
             "position_checks": position_checks,
             "document": _model_summary(model),
         }
 
-    return _run_locked(op, params.response_format)
+    return await _run_geometry(op, params, params.response_format)
 
 
 @mcp.tool(
@@ -3842,25 +3989,24 @@ def solidworks_add_rotary_motor(params: SolidWorksRotaryMotorInput) -> str:
     """Create a Motion Study on the active assembly and add a constant-speed rotary motor by cylinder faces."""
 
     def op():
-        _sw, asm = _active_model_required()
-        if int(get_com_member(asm, "GetType")) != 2:
-            raise RuntimeError("Active document must be an assembly (.SLDASM) to add a Motion Study motor.")
-        shaft_comp = find_component_by_name(asm, params.shaft_component_keyword)
-        rotor_comp = find_component_by_name(asm, params.rotor_component_keyword)
-        study = create_motion_study(
-            asm,
-            name=params.study_name,
-            duration=params.duration_seconds,
-        )
-        feature = add_constant_speed_rotary_motor_by_cylinders(
-            study,
-            shaft_component=shaft_comp,
-            rotor_component=rotor_comp,
-            shaft_radius=(mm(params.shaft_radius_min_mm), mm(params.shaft_radius_max_mm) if params.shaft_radius_max_mm is not None else None),
-            rotor_radius=(mm(params.rotor_radius_min_mm), mm(params.rotor_radius_max_mm) if params.rotor_radius_max_mm is not None else None),
-            rpm=params.rpm,
-            name=params.motor_name,
-        )
+        sw, asm = _active_assembly_required()
+        with command_batch(sw):
+            shaft_comp = find_component_by_name(asm, params.shaft_component_keyword)
+            rotor_comp = find_component_by_name(asm, params.rotor_component_keyword)
+            study = create_motion_study(
+                asm,
+                name=params.study_name,
+                duration=params.duration_seconds,
+            )
+            feature = add_constant_speed_rotary_motor_by_cylinders(
+                study,
+                shaft_component=shaft_comp,
+                rotor_component=rotor_comp,
+                shaft_radius=(mm(params.shaft_radius_min_mm), mm(params.shaft_radius_max_mm) if params.shaft_radius_max_mm is not None else None),
+                rotor_radius=(mm(params.rotor_radius_min_mm), mm(params.rotor_radius_max_mm) if params.rotor_radius_max_mm is not None else None),
+                rpm=params.rpm,
+                name=params.motor_name,
+            )
         calculated = None
         if params.calculate:
             calculated = calculate_and_play(study, play=params.play)
@@ -3892,15 +4038,14 @@ def solidworks_add_rotary_motor(params: SolidWorksRotaryMotorInput) -> str:
 def solidworks_inspect_motion_studies(params: SolidWorksMotionAuditInput = SolidWorksMotionAuditInput()) -> str:
     """Inspect Motion Study definitions, motor/force counts, and whether results are stale."""
 
-    def op():
-        _sw, asm = _active_assembly_required()
+    def op(_sw, asm):
         return {
             "status": "ok",
             "motion": collect_motion_study_summary(asm),
             "document": _model_summary(asm),
         }
 
-    return _run_locked(op, params.response_format)
+    return _run_active(op, params.response_format, _active_assembly_required)
 
 
 @mcp.tool(
@@ -3916,8 +4061,7 @@ def solidworks_inspect_motion_studies(params: SolidWorksMotionAuditInput = Solid
 def solidworks_validate_motion_study(params: SolidWorksMotionValidationInput = SolidWorksMotionValidationInput()) -> str:
     """Enforce Motion Study type, duration, motor count, result presence, and freshness requirements."""
 
-    def op():
-        _sw, asm = _active_assembly_required()
+    def op(_sw, asm):
         audit = validate_motion_studies(
             asm,
             study_name=params.study_name,
@@ -3932,7 +4076,7 @@ def solidworks_validate_motion_study(params: SolidWorksMotionValidationInput = S
             "document": _model_summary(asm),
         }
 
-    return _run_locked(op, params.response_format)
+    return _run_active(op, params.response_format, _active_assembly_required)
 
 
 class ArtifactReadInput(BaseInput):
@@ -4003,10 +4147,70 @@ def read_artifact_resource(artifact_id: str) -> bytes:
     return data
 
 
+class ExtrudeStep(SolidWorksSketchOnPlaneInput):
+    model_config = ConfigDict(allow_inf_nan=False)
+    op: Literal["sketch_and_extrude"]
+    alias: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
+    fully_define: bool = True
+
+    @model_validator(mode="after")
+    def complete_profile(self):
+        required = {"circle": ("radius_mm",), "rectangle": ("width_mm", "height_mm"),
+                    "corner_rectangle": ("corner_x2_mm", "corner_y2_mm"),
+                    "slot": ("slot_end_x_mm", "slot_end_y_mm", "radius_mm"), "polygon": ("radius_mm",), "profile": ("profile",)}
+        if any(getattr(self, k) is None for k in required[self.shape]):
+            raise ValueError("Incomplete profile dimensions")
+        return self
+
+
+class PatternStep(SolidWorksPatternInput):
+    model_config = ConfigDict(allow_inf_nan=False)
+    op: Literal["pattern"]
+    pattern_name: sw_profile.TreeName | None = Field(None, description="Native name of the new pattern.")
+    alias: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
+
+
+class PlanInput(batch.Batch):
+    steps: list[Annotated[ExtrudeStep | PatternStep | sw_profile.RelationStep | sw_equations.EquationStep | batch.DimensionStep | batch.PlaceStep,
+                          Field(discriminator="op")]] = Field(min_length=1, max_length=128)
+
+
+async def _plan(params):
+    def extrude(model, step, pending):
+        return _sketch_and_extrude(model, step, pending)
+
+    return await _run_geometry(lambda: batch.run(params, extrude, _pattern, _set_component_fixed),
+                               params, ResponseFormat.JSON)
+
+
+@mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
+def sw_model_snapshot(params: batch.Snapshot) -> str:
+    """读取活动文档、配置、版本戳、特征、草图、尺寸、质量和包围盒。globals 列出全部全局变量，global_states 区分启用、禁用、冲突和未知。返回批处理所需 target。"""
+    return _run_locked(lambda: batch.snapshot(params), ResponseFormat.JSON)
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False})
+async def sw_verify_geometry(params: batch.Verification) -> str:
+    """验收几何、约束、尺寸、PCB 焊孔、针脚、座面和插入方向。geometry_scope 可限定实体和孔径。可选干涉可能触发保存提示，不主动保存。"""
+    return await _plan(params)
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False})
+async def sw_place_components(params: batch.PlacementBatch) -> str:
+    """批量插入或定位装配组件。完整旋转矩阵、平移和坐标系对齐。先 dry_run 再提交 plan_digest，重建回读，不保存。"""
+    return await _plan(params)
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False})
+async def sw_execute_plan(params: PlanInput) -> str:
+    """批量建模计划。草图拉伸与特征命名、草图几何关系 sketch_relations、全局变量与方程式 set_equations、改尺寸、阵列或装配定位。先 dry_run 再提交 plan_digest，不保存。"""
+    return await _plan(params)
+
+
 from scripts.sw_native_wire import register_tools as _register_native_wire_tools
 # @brief 连接函数由持锁入口延迟加载，注册时不能提前解析尚未存在的全局名称。
 _register_native_wire_tools(
-    mcp, lambda **kwargs: connect_solidworks(**kwargs), _run_locked, ResponseFormat,
+    mcp, lambda **kwargs: connect_solidworks(**kwargs), _run_locked, ResponseFormat, current_binding,
 )
 
 
