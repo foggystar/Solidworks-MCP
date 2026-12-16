@@ -4,7 +4,7 @@
 
 SolidWorks 是 Windows 桌面 COM 应用，不适合远程多客户端并发；因此本 server 默认使用 `stdio`，并在内部用全局锁串行执行所有 SolidWorks 操作。
 
-远程场景可用 `--transport streamable-http`。HTTP 只提供原有的 72 个工具，不注册本地视觉工具、模式询问和审查提示词。请仍然只接一个客户端。
+远程场景可用 `--transport streamable-http`。HTTP 提供 76 个基础工具，不注册本地视觉工具、模式询问和审查提示词。请仍然只接一个客户端。
 
 ## 在插件外启动服务
 
@@ -16,7 +16,7 @@ uv run --frozen --python 3.13 python -X utf8 mcp-server/server.py
 
 ## 工具发现模式（默认）
 
-默认使用 `SW_MCP_DISCOVERY=search`，`tools/list` 只暴露三个发现入口，本地 stdio 下 87 个原生工具可按需检索。
+默认使用 `SW_MCP_DISCOVERY=search`，`tools/list` 只暴露三个发现入口，本地 stdio 下 91 个原生工具可按需检索。
 默认信任客户端已取得当前任务授权，任务内调用不再逐次请求服务端批准；需要更严格控制时
 可启用 `server` 模式。
 
@@ -154,8 +154,14 @@ uv run --frozen --python 3.13 python mcp-server/server.py --transport streamable
 
 ## 已暴露工具
 
+[批量建模与装配验收](batch-modeling.md)包含可直接调整的请求示例、预检与错误处理。
+
 | 工具 | 说明 | 是否修改 SolidWorks |
 |---|---|---|
+| `sw_model_snapshot` | 读取活动零件或装配体摘要、尺寸、质量和版本戳 | 否 |
+| `sw_verify_geometry` | 读取原生几何、特征状态，按针号与干涉验收 | 否 |
+| `sw_place_components` | 批量插入或设置组件的完整位姿，重建后回读 | 预检否，执行是 |
+| `sw_execute_plan` | 预检并执行有限类型的建模计划 | 预检否，执行是 |
 | `cadstudio_resolve_backend` | 按能力真源、接口语义、可用运行时、Revision 和加载项条件选择 Python/C#/C++/SWBasic/OCCT 等后端 | 否 |
 | `cadstudio_write_open_format` | 从本地 `.cadstudio.json` 白名单写出 STEP/IGES/BREP/STL/OBJ/GLB/DXF/SVG/PDF/PNG、Preview Manifest/Scene 和几何/哈希证据 | 否 |
 | `cadstudio_build_dxf_preview_scene` | 只读 DXF 白名单转换为不覆盖旧文件的 `.scene.json` | 否 |

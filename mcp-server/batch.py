@@ -1,0 +1,345 @@
+"""Typed plans. Registration is COM-free, execution uses one existing PID and one lock."""
+from time import monotonic
+from typing import Literal
+
+from pydantic import Field, StrictBool, model_validator
+
+from document_identity import DocumentIdentity, has_bound_document, verify_bound_document
+from policy import canonical_digest
+from scripts.sw_poses import Interface, Name, Placement, Strict
+
+
+class Target(Strict):
+    process_id: int = Field(gt=0, strict=True)
+    path: str = Field(min_length=1)
+    configuration: Name
+    update_stamp: int
+
+
+class Snapshot(Strict):
+    process_id: int = Field(gt=0, strict=True)
+    fields: list[Literal["feature_health", "sketch_state", "bounds_mm", "dimensions", "mass_g",
+                         "volume_mm3"]] = Field(default_factory=lambda: ["feature_health", "sketch_state"])
+    dimension_limit: int = Field(default=200, ge=1, le=2000)
+    detail: Literal["full", "issues_only"] = "issues_only"
+
+
+class DimensionCheck(Strict):
+    name: Name
+    value_mm: float
+    tolerance_mm: float = Field(ge=0)
+
+
+class Checks(Strict):
+    dimensions: list[DimensionCheck] = Field(default_factory=list, max_length=256)
+    interfaces: list[Interface] = Field(default_factory=list, max_length=64)
+    interference: bool = False
+    body_count: int | None = Field(None, ge=0)
+    volume_mm3: float | None = Field(None, gt=0)
+    volume_tolerance_mm3: float | None = Field(None, ge=0)
+    fully_defined: bool = False
+
+    @model_validator(mode="after")
+    def validate_checks(self):
+        if (self.volume_mm3 is None) != (self.volume_tolerance_mm3 is None):
+            raise ValueError("Supply both expected volume and tolerance")
+        if len({s.instance for s in self.interfaces}) != len(self.interfaces):
+            raise ValueError("Group all pins of one connector in one interface")
+        return self
+
+
+class Verification(Strict):
+    target: Target
+    checks: Checks = Field(default_factory=Checks)
+
+
+class Batch(Verification):
+    dry_run: StrictBool = True
+    plan_digest: str | None = Field(None, pattern=r"^[a-f0-9]{64}$")
+    position_tolerance_mm: float = Field(.001, gt=0)
+    rotation_tolerance_deg: float = Field(.001, gt=0, lt=90)
+
+    @model_validator(mode="after")
+    def approved(self):
+        if not self.dry_run and not self.plan_digest:
+            raise ValueError("Call dry_run=true first, then supply plan_digest")
+        return self
+
+
+class PlaceStep(Strict):
+    op: Literal["place_components"] = "place_components"
+    placements: list[Placement] = Field(min_length=1, max_length=128)
+
+
+class PlacementBatch(Batch):
+    placements: list[Placement] = Field(min_length=1, max_length=128)
+
+    @property
+    def steps(self):
+        return [PlaceStep(placements=self.placements)]
+
+
+class DimensionStep(Strict):
+    op: Literal["update_dimension"]
+    name: Name
+    value_mm: float = Field(gt=0)
+
+
+def connect(pid):
+    from scripts.sw_vision import _attach
+    from scripts.sw_connect import get_com_member as read
+    from scripts.sw_camera import check_active
+    sw = _attach(pid)
+    if read(sw, "GetProcessID") != pid:
+        raise RuntimeError("Target PID mismatch")
+    model = read(sw, "ActiveDoc")
+    if model is None:
+        raise ValueError("No active document")
+    check_active(sw, model)
+    return sw, model
+
+
+def snapshot(params):
+    from scripts.sw_connect import get_com_member as read
+    from scripts.sw_camera import check_active
+    from scripts.sw_review_tools.files import snapshot as collect, summary
+    from scripts.sw_review_tools.native import native_reads
+    sw, model = connect(params.process_id)
+    path = read(model, "GetPathName")
+    with native_reads(sw):
+        report = collect(model, fields=params.fields or ["feature_health"],
+                         dimension_limit=params.dimension_limit, full=params.detail == "full")
+    check_active(sw, model)
+    target = dict(path=path, process_id=params.process_id, configuration=report["configuration"],
+                  update_stamp=report["requested"]["update_stamp"]) if path else None
+    return dict(status="partial" if report["status"] in {"partial", "incomplete"} else "ok",
+                target=target, report=summary(report))
+
+
+def linear(model, name):
+    from scripts.sw_connect import get_com_member as read
+    dim = read(model, "Parameter", name)
+    if dim is None or read(dim, "GetType") != 0:
+        raise ValueError(f"Expected a named linear dimension: {name}")
+    return float(read(dim, "SystemValue")) * 1000
+
+
+def verify(model, checks, requested=None):
+    from scripts.sw_connect import get_com_member as read
+    from scripts.sw_inspection import inspect_model
+    from scripts.sw_measure import collect_mass_properties
+    from scripts.sw_batch_assembly import mate_health, verify_assembly
+    report = inspect_model(model)
+    sketches = [s for s in report["sketches"] if s["state"] != "fully"]
+    result = dict(feature_issues=report["feature_issues"], sketch_flags=sketches,
+                  needs_rebuild=report["needs_rebuild"], errors=report["errors"], dimensions=[])
+    passed = (bool(report["feature_count"]) and report["needs_rebuild"] == 0 and not report["errors"]
+              and not report["feature_issues"] and not (checks.fully_defined and sketches))
+    for d in [*(requested or []), *checks.dimensions]:
+        actual = linear(model, d.name)
+        ok = abs(actual-d.value_mm) <= d.tolerance_mm
+        result["dimensions"].append(dict(**d.model_dump(), actual_mm=actual, passed=ok))
+        passed &= ok
+    if checks.body_count is not None:
+        actual = len(read(model, "GetBodies2", 0, False) or ())
+        result["body_count"] = actual
+        passed &= actual == checks.body_count
+    if checks.volume_mm3 is not None:
+        actual = collect_mass_properties(model)["volume_mm3"]
+        result["volume_mm3"] = actual
+        passed &= actual is not None and abs(actual-checks.volume_mm3) <= checks.volume_tolerance_mm3
+    if read(model, "GetType") == 2:
+        result["mate_issues"] = mate_health(model)
+        passed &= not result["mate_issues"]
+    if checks.interfaces or checks.interference:
+        result["assembly"] = verify_assembly(model, checks)
+        passed &= result["assembly"]["passed"]
+    return dict(result, passed=passed)
+
+
+def prepare(sw, model, params):
+    from scripts.sw_connect import get_com_member as read
+    from scripts.sw_part import _get_plane_name_candidates
+    from scripts.sw_batch_assembly import components, prepare as prepare_assembly
+    kind = read(model, "GetType")
+    checks = params.checks
+    if checks.body_count is not None and kind != 1:
+        raise ValueError("Body count requires a part")
+    new_names = ["$" + placement.alias for step in getattr(params, "steps", ())
+                 if step.op == "place_components" for placement in step.placements if placement.alias]
+    if len(new_names) != len(set(new_names)):
+        raise ValueError("Duplicate placement alias")
+    if checks.interfaces or checks.interference:
+        items = components(model)
+        if set(new_names) & items.keys():
+            raise ValueError("Placement alias collides with existing name")
+        for spec in checks.interfaces:
+            if not {spec.instance, spec.board_instance} <= (items.keys() | set(new_names)):
+                raise ValueError("Use an exact existing component or $alias from placements")
+    for d in checks.dimensions:
+        linear(model, d.name)
+    aliases, dims, rows = set(), set(), []
+    for step in getattr(params, "steps", ()):
+        if step.op == "place_components":
+            if len(params.steps) != 1:
+                raise ValueError("Group all assembly placements in one place_components step")
+            rows.append(prepare_assembly(sw, model, step.placements))
+            continue
+        if kind != 1:
+            raise ValueError("Feature and dimension operations require a part")
+        if step.op == "update_dimension":
+            if step.name in dims:
+                raise ValueError("Duplicate dimension update")
+            dims.add(step.name)
+            rows.append(dict(before_mm=linear(model, step.name)))
+            continue
+        if step.op == "sketch_and_extrude":
+            if not any((feature := read(model, "FeatureByName", name)) is not None
+                       and read(feature, "GetTypeName2") == "RefPlane"
+                       for name in _get_plane_name_candidates(step.plane_name)):
+                raise ValueError("Unknown plane: " + step.plane_name)
+        elif step.op == "pattern":
+            if step.feature_name.startswith("$"):
+                if step.feature_name[1:] not in aliases:
+                    raise ValueError("Unknown or forward feature alias")
+            elif read(model, "FeatureByName", step.feature_name) is None:
+                raise ValueError("Unknown seed feature")
+            if step.pattern_type == "circular" and (
+                    not step.axis_name or read(model, "FeatureByName", step.axis_name) is None):
+                raise ValueError("Provide an existing named reference axis for circular pattern")
+        else:
+            raise ValueError("Unsupported operation")
+        if step.alias in aliases:
+            raise ValueError("Duplicate alias")
+        aliases.add(step.alias)
+        rows.append(dict(alias=step.alias))
+    return rows
+
+
+def run(params, extrude, pattern, fix):
+    from scripts.sw_connect import get_com_member as read
+    from scripts.sw_inspection import configuration
+    from scripts.sw_camera import check_active
+    from scripts.sw_document_data import update_dimension_mm
+    from scripts.sw_batch_assembly import place, check_placement
+    target = params.target
+    identity = DocumentIdentity.create(target.process_id, target.path)
+    sw, model = connect(target.process_id)
+
+    def guard(stamp=False):
+        check_active(sw, model)
+        pid, path = read(sw, "GetProcessID"), read(model, "GetPathName")
+        identity.verify(pid, path)
+        if has_bound_document():
+            verify_bound_document(pid, path)
+        if configuration(model) != target.configuration:
+            raise RuntimeError("Configuration changed")
+        if stamp and read(model, "GetUpdateStamp") != target.update_stamp:
+            raise RuntimeError("Stale update stamp, repeat snapshot and preflight")
+
+    guard(True)
+    writing = isinstance(params, Batch)
+    if writing and read(model, "IsOpenedReadOnly"):
+        raise ValueError("Cannot execute a write plan on a read-only document")
+    if writing or params.checks.interference:
+        if read(read(model, "SelectionManager"), "GetSelectedObjectCount2", -1):
+            raise ValueError("Clear the current selection first")
+    prepared = prepare(sw, model, params)
+    guard(True)
+    if not writing:
+        evidence = verify(model, params.checks)
+        guard(True)
+        return dict(status="pass" if evidence["passed"] else "failed", verification=evidence)
+    steps = params.steps
+    digest = canonical_digest(type(params).__name__, {
+        "plan": params.model_dump(mode="json", exclude={"dry_run", "plan_digest"}),
+        "preflight": prepared,
+    })
+    if params.dry_run:
+        preview = prepared
+        if steps[0].op == "place_components":
+            group = prepared[0]
+            moving = {p["instance"] for p in group["placements"] if p["instance"]}
+            preview = [dict(placements=group["placements"],
+                            before={name: group["before"][name] for name in sorted(moving)},
+                            stationary_count=len(group["before"]) - len(moving))]
+        return dict(status="ready", dry_run=True, plan_digest=digest, target=target.model_dump(),
+                    operations=[s.op for s in steps], preflight=preview, save_requested=False,
+                    pending=["solver", "rebuild", "final_geometry"])
+    if digest != params.plan_digest:
+        raise ValueError("Plan or preflight evidence changed, repeat dry run")
+    aliases, done, requested = {}, [], []
+    clean_selection = any(s.op != "update_dimension" for s in steps)
+    outcome = dict(plan_digest=digest, steps=done, save_requested=False, retryable=False)
+    stage = "execution"
+
+    def rebuild():
+        guard()
+        if not read(model, "EditRebuild3"):
+            raise RuntimeError("Rebuild failed")
+        guard()
+
+    try:
+        for i, step in enumerate(steps):
+            guard(stamp=i == 0)
+            started = monotonic()
+            row = dict(index=i, op=step.op, status="started")
+            done.append(row)
+            if step.op == "update_dimension":
+                data = update_dimension_mm(model, step.name, step.value_mm, rebuild=False, save=False)
+                row["result"] = data
+                if not data["success"]:
+                    raise RuntimeError("Dimension update rejected")
+                requested.append(DimensionCheck(name=step.name, value_mm=step.value_mm, tolerance_mm=1e-6))
+            elif step.op == "place_components":
+                place(sw, model, prepared[i], guard, fix, row)
+            else:
+                if step.op == "pattern":
+                    seed = step.feature_name
+                    if seed.startswith("$"):
+                        step = step.model_copy(update={"feature_name": aliases[seed[1:]]})
+                    data = pattern(model, step)
+                else:
+                    data = extrude(model, step)
+                row["result"] = data
+                if data["status"] != "ok" or not data.get("feature_name"):
+                    raise RuntimeError("Feature creation failed")
+                aliases[step.alias] = data["feature_name"]
+                if step.op == "sketch_and_extrude" and step.fully_define and not data["fully_defined"]:
+                    raise RuntimeError("Sketch did not fully define")
+            if i+1 == len(steps) or step.op != "update_dimension" or steps[i+1].op != "update_dimension":
+                rebuild()
+            row.update(status="applied", elapsed_ms=round((monotonic()-started)*1000))
+        stage = "verification"
+        placement_ok = True
+        if steps[0].op == "place_components":
+            placement_ok = check_placement(model, prepared[0], done[0],
+                                           params.position_tolerance_mm, params.rotation_tolerance_deg)
+            aliases.update({"$" + r["alias"]: r["instance"] for r in done[0]["placements"] if r["alias"]})
+        stamp = read(model, "GetUpdateStamp")
+        checks = params.checks.model_copy(deep=True)
+        for spec in checks.interfaces:
+            spec.instance = aliases.get(spec.instance, spec.instance)
+            spec.board_instance = aliases.get(spec.board_instance, spec.board_instance)
+        evidence = verify(model, checks, requested)
+        if steps[0].op == "place_components":
+            evidence["placement_passed"] = placement_ok
+            evidence["passed"] &= placement_ok
+        guard()
+        if read(model, "GetUpdateStamp") != stamp:
+            raise RuntimeError("Model changed during verification")
+        outcome.update(status="ok" if evidence["passed"] else "failed",
+                       verification=evidence, update_stamp=stamp, aliases=aliases)
+    except Exception as exc:
+        if done and done[-1]["status"] == "started":
+            done[-1]["status"] = "uncertain"
+        outcome.update(status="error", stage=stage, message=str(exc), changes_possible=bool(done),
+                       skipped=list(range(len(done), len(steps))), recovery="Inspect the actual document before retrying")
+    finally:
+        try:
+            guard()
+            if clean_selection and done:
+                read(model, "ClearSelection2", True)
+        except Exception as exc:
+            outcome.update(status="error", restoration_error=str(exc))
+    return outcome

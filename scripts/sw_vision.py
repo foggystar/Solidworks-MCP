@@ -88,7 +88,7 @@ def dialogs(process_id=None):
     return found
 
 
-def _attach(pid):
+def _attach(pid, *, passive=False):
     import pythoncom
     from win32com.client import Dispatch
 
@@ -103,7 +103,7 @@ def _attach(pid):
             # Wrap a running IDispatch only. Dispatch with a ProgID could launch CAD.
             return Dispatch(table.GetObject(entry).QueryInterface(pythoncom.IID_IDispatch))
     from .sw_connect import attach_existing_by_pid
-    return attach_existing_by_pid(pid)
+    return attach_existing_by_pid(pid, passive=passive)
 
 
 def active_document(process_id=None, expected_title=None):
@@ -184,6 +184,10 @@ def _request(request):
     if request["action"] == "dialogs":
         return {"dialogs": dialogs(**request["options"])}
     action, options = request["action"], request["options"].copy()
+    if action == "probe":
+        from .sw_connect import get_com_member as read
+        sw = _attach(options["process_id"], passive=True)
+        return dict(process_id=int(read(sw, "GetProcessID")), revision=str(read(sw, "RevisionNumber")))
     if action == "capture":
         return pack_image(*capture(**options))
     if action in ("project", "compare_models"):

@@ -276,7 +276,7 @@ def _attach_existing_with_pid_check(before, requested_version):
     return candidate
 
 
-def attach_existing_by_pid(pid):
+def attach_existing_by_pid(pid, *, passive=False):
     """PID moniker missing. Never enter the normal new-instance launch path."""
     with _LaunchGuard():
         before = solidworks_processes()
@@ -289,7 +289,7 @@ def attach_existing_by_pid(pid):
         except pythoncom.com_error as exc:
             if exc.hresult != -2147221021:  # MK_E_UNAVAILABLE
                 raise
-            if os.environ.get("SW_ATTACH_EXISTING_DISPATCH") != "1":
+            if passive or os.environ.get("SW_ATTACH_EXISTING_DISPATCH") != "1":
                 raise SolidWorksConnectionError(
                     "SW_INSTANCE_NOT_READY", "attach",
                     f"ROT 未找到 SolidWorks_PID_{pid}，且 {year} 活动对象不可用。"

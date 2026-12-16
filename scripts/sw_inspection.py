@@ -50,13 +50,15 @@ def _parameters(model):
     return equations, sorted(variables), sorted(variables.keys() - used)
 
 
-def audit_model(model, tree, health):
+def audit_model(model, tree, health, visit=None):
     sketches, issues, defaults, errors = [], [], [], []
     features = {}
     for feature, depth in tree:
         name, kind = read(feature, "Name"), feature_type(feature)
         if (name, kind) in features:
             continue
+        if visit is not None:
+            visit(feature, name, kind)
         state = health(feature)
         features[name, kind] = state["health_status"]
         if state["health_status"] != "healthy":
@@ -103,9 +105,9 @@ def audit_model(model, tree, health):
                 features=[dict(name=n, type=t, health=h) for (n, t), h in features.items()])
 
 
-def inspect_model(model):
+def inspect_model(model, visit=None):
     from .sw_review import _feature_health
-    result = audit_model(model, ((f, 0) for f in features(model)), _feature_health)
+    result = audit_model(model, ((f, 0) for f in features(model)), _feature_health, visit)
     result["configuration"] = configuration(model)
     if read(model, "GetType") == 2:
         result["components"] = sorted(read(c, "Name2") for c in read(model, "GetComponents", True) or ())

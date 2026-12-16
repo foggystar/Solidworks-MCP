@@ -13,3 +13,10 @@ description: 用户要通过 SolidWorks MCP 观察已有窗口、演示建模步
 4. 新建、修改或审查原生模型时，按[参数化建模规范](../solidworks-parametric-modeling/SKILL.md)先思考零件的实际制造过程，找到原生参数和依赖关系。按用户要求的范围修改，核对改动及保持量。分别报告已验证内容、问题与未验证项。
 
 查询模式的默认入口参数为 `{"name":"sw_operation_mode","arguments":{}}`。查看[工具与参数示例](../../native-review.md)和[原生建模与验收](../../parametric-modeling.md)。
+
+## 先取证，再按计划批量操作
+
+- 优先用 `sw_project_audit` 的 `fields` 一次读齐项目所需的特征、草图、尺寸、包围盒、质量和体积。单个活动模型用 `sw_model_snapshot`。复用同一配置和更新戳的结果，按异常项补查。精确孔轴用 `solidworks_inspect_hole_features`。
+- 写入前先算好尺寸、坐标系、依赖和验收条件。已保存零件的连续改尺寸、草图拉伸和阵列用 `sw_execute_plan`。装配定位用 `sw_place_components`。传快照返回的 `target`，预检后核对影响范围，按用户授权提交原计划及 `plan_digest`。仅在展示关键节点、目标变化或需要新画面时重新截图。
+- 核查执行结果里的重建与验收证据。独立复查用 `sw_verify_geometry`。连接器要核对 Pin 1、针序、安装方向和座面。不得用无干涉替代针孔检查。查看[参数示例和限制](../../batch-modeling.md)。
+- 连接异常时用 `solidworks_health_check` 的 `probe_channels=true` 分辨故障。执行超时或部分完成时先检查现场，禁止盲目重放。工具不可用时按需改用已有单项工具，避免自行改插件配置。

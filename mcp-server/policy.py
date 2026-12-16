@@ -31,6 +31,7 @@ _READ: frozenset[str] = frozenset({
     "cadstudio_read_artifact",
     "solidworks_addin_host_status",
     "solidworks_health_check",
+    "sw_verify_geometry", "sw_model_snapshot",
     "solidworks_lookup_api",
     "solidworks_list_edges",
     "solidworks_list_dimensions",
@@ -47,6 +48,7 @@ _READ: frozenset[str] = frozenset({
 
 _WRITE: frozenset[str] = frozenset({
     "solidworks_connect",
+    "sw_place_components", "sw_execute_plan",
     "cadstudio_check_dfm",
     "cadstudio_check_drc",
     "cadstudio_check_routing",
@@ -142,6 +144,7 @@ _EFFECTS: dict[str, Effect] = {
 # 这些工具在执行时读取活动文档，现有审批记录无法绑定该文档身份。
 # 服务端审批模式下在可靠的文档身份快照和持锁复核实现前必须拒绝执行。
 _ACTIVE_DOCUMENT_WRITES: frozenset[str] = frozenset({
+    "sw_place_components", "sw_execute_plan",
     "solidworks_sketch_and_extrude", "solidworks_revolve", "solidworks_fillet",
     "solidworks_chamfer", "solidworks_shell", "solidworks_pattern", "solidworks_mirror_feature",
     "solidworks_document_units", "solidworks_add_component", "solidworks_set_component_fixed",
@@ -183,6 +186,21 @@ def classify(tool_name: str, arguments: Any = None) -> tuple[Effect, str]:
         params = arguments.get("params", {})
         if isinstance(params, dict) and params.get("start_solidworks") not in (None, False, 0):
             return Effect.WRITE, "请求启动或连接 SolidWorks 进行检查。"
+    if tool_name in ("sw_place_components", "sw_execute_plan") and arguments:
+        params = arguments.get("params") if isinstance(arguments, dict) else None
+        if not isinstance(params, dict):
+            return Effect.UNKNOWN, "缺少计划参数"
+        if tool_name == "sw_execute_plan":
+            allowed = {"update_dimension": "solidworks_update_dimension", "pattern": "solidworks_pattern",
+                       "sketch_and_extrude": "solidworks_sketch_and_extrude", "place_components": "sw_place_components"}
+            steps = params.get("steps")
+            if not isinstance(steps, list) or not steps or any(
+                    not isinstance(s, dict) or not isinstance(s.get("op"), str)
+                    or _EFFECTS.get(allowed.get(s["op"])) is not Effect.WRITE for s in steps):
+                return Effect.UNKNOWN, "计划中包含未授权操作"
+        if params.get("dry_run", True) is True:
+            return Effect.READ, "仅验证计划及文档身份"
+        return Effect.WRITE, "执行计划并重建，不自动保存或回滚。"
     if tool_name == "solidworks_lookup_api":
         params = arguments.get("params", {}) if isinstance(arguments, dict) else {}
         if not isinstance(params, dict):

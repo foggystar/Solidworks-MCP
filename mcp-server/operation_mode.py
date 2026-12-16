@@ -125,7 +125,9 @@ class SessionMCP(FastMCP):
                 if not state.visible and target in {"sw_views", "sw_pick", "sw_show_feature"}:
                     raise ToolError("后台模式不改变相机或选择集。可读取原生信息，或由用户明确切换到可见模式。")
                 # Vision workers retain this same slot through timeout cleanup.
-                modeling = isinstance(target, str) and target.startswith(("solidworks_", "cadstudio_", "design_spec_"))
+                modeling = isinstance(target, str) and (
+                    target.startswith(("solidworks_", "cadstudio_", "design_spec_"))
+                    or target in {"sw_place_components", "sw_execute_plan", "sw_verify_geometry", "sw_model_snapshot"})
                 if modeling and not cad_slot.acquire(blocking=False):
                     raise ToolError("SolidWorks 操作仍在进行，请稍后重试")
                 try:

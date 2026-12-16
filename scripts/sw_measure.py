@@ -330,7 +330,11 @@ def inspect_interference(asm_model, treat_subassemblies_as_components=False,
         result["errors"].append("InterferenceDetectionManager 返回空对象；请确认活动文档是装配体。")
         return result
 
+    previous = {}
     try:
+        for option in ("TreatSubAssembliesAsComponents", "TreatCoincidenceAsInterference",
+                       "IgnoreHiddenBodies", "ShowIgnoredInterferences", "IncludeMultibodyPartInterferences"):
+            previous[option] = get_com_member(interference, option)
         interference.TreatSubAssembliesAsComponents = bool(treat_subassemblies_as_components)
         interference.TreatCoincidenceAsInterference = bool(treat_coincidence_as_interference)
         interference.IgnoreHiddenBodies = False
@@ -364,6 +368,11 @@ def inspect_interference(asm_model, treat_subassemblies_as_components=False,
         result["errors"].append(f"配置、计算或读取干涉失败: {exc}")
         return result
     finally:
+        for option, value in previous.items():
+            try:
+                setattr(interference, option, value)
+            except Exception as exc:
+                result["errors"].append(f"恢复干涉检查选项失败 {option}: {exc}")
         try:
             interference.Done()
         except Exception as exc:

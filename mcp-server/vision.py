@@ -41,7 +41,7 @@ def _worker(action, **options):
     if not slot.acquire(blocking=False):
         raise ToolError("上一次 SolidWorks 观察仍在进行，请稍后重试")
     try:
-        timeout = 10 if action in ("capture", "windows", "dialogs") else 60
+        timeout = 10 if action in ("capture", "windows", "dialogs", "probe") else 60
         if action in ("views", "pick", "show", "project", "compare_models", "mate", "dependencies", "sketch"):
             timeout = None  # The caller times out independently. Never kill a restoration handler.
         process = subprocess.run(
@@ -230,11 +230,16 @@ async def sw_compare_models(process_id: _Pid, left: str, right: str) -> dict[str
 async def sw_project_audit(process_id: _Pid, directory: str, recursive: bool = True,
                            offset: Annotated[int, Field(ge=0)] = 0,
                            limit: Annotated[int, Field(ge=1, le=100)] = 20,
-                           save_report: bool = False) -> dict[str, Any]:
-    """分页批量审查本地项目目录，临时只读打开模型，按 next_offset 继续。
+                           save_report: bool = False,
+                           fields: list[Literal["feature_health", "sketch_state", "dimensions",
+                                                "bounds_mm", "mass_g", "volume_mm3"]] | None = None,
+                           detail: Literal["issues_only", "full"] = "issues_only",
+                           dimension_limit: Annotated[int, Field(ge=1, le=2000)] = 200) -> dict[str, Any]:
+    """分页批量审查本地项目目录，fields 可一次读取特征、草图、尺寸、包围盒、体积和质量。临时只读打开模型，按 next_offset 继续。
     仅用户明确要求保存时使用 save_report，在项目目录新建本页可搜索 HTML。"""
     return await _control("project", timeout=180, process_id=process_id, directory=directory,
-                          recursive=recursive, offset=offset, limit=limit, save_report=save_report,
+                          recursive=recursive, offset=offset, limit=limit, save_report=save_report, fields=fields,
+                          detail=detail, dimension_limit=dimension_limit,
                           visible=visible())
 
 

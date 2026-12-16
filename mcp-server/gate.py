@@ -15,7 +15,7 @@ from contextlib import nullcontext
 from typing import Any, Sequence
 
 from mcp.server.fastmcp.exceptions import ToolError
-from mcp.types import ClientCapabilities, ElicitationCapability, Tool as MCPTool
+from mcp.types import CallToolResult, TextContent, ClientCapabilities, ElicitationCapability, Tool as MCPTool
 from pydantic import BaseModel
 
 import policy
@@ -24,6 +24,36 @@ from discovery import ToolCatalog
 from document_identity import DocumentIdentity, DocumentIdentityError, bind_document
 
 logger = logging.getLogger("solidworks_mcp.gate")
+
+
+def execution_result(result):
+    """Preserve evidence, including a successful inspection with a failed acceptance test."""
+    if isinstance(result, CallToolResult):
+        if result.isError:
+            return result
+        content, data = result.content, result.structuredContent
+    elif isinstance(result, tuple) and len(result) == 2:
+        content, data = result
+    elif isinstance(result, dict):
+        content, data = [TextContent(type="text", text=json.dumps(result, ensure_ascii=False))], result
+    elif isinstance(result, list):
+        content, data = result, None
+    else:
+        return result
+    payload = data
+    if isinstance(payload, dict) and set(payload) == {"result"}:
+        payload = payload["result"]
+    if payload is None and content:
+        payload = getattr(content[0], "text", None)
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except ValueError:
+            payload = {"status": "error"} if payload.startswith(("# error\n", "# blocked\n")) else {}
+    if isinstance(payload, dict) and payload.get("status") in ("error", "blocked"):
+        return CallToolResult(content=list(content), structuredContent=data, isError=True)
+    return result
+
 
 DISCOVERY_TOOLS = ("sw_search_tools", "sw_describe_tool", "sw_call_tool")
 
@@ -208,7 +238,8 @@ class ToolGate:
                 raise ToolError(allowed_reason(self.ledger, name, approval_arguments, effect, subject))
 
         with bind_document(identity) if identity else nullcontext():
-            return await self._manager.call_tool(name, arguments, context=context, convert_result=convert_result)
+            result = await self._manager.call_tool(name, arguments, context=context, convert_result=convert_result)
+        return execution_result(result) if convert_result else result
 
     async def _authorize(self, name: str, arguments: dict[str, Any], effect: policy.Effect,
                          note: str, context: Any, subject: str) -> bool:

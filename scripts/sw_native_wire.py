@@ -68,19 +68,29 @@ class DeleteInput(Target):
 def invoke_native(sw, target, action, **values):
     """仅由 MCP 在持锁期间调用；不提供任意代码或方法执行。"""
     from scripts.sw_connect import get_com_member as get
-    from scripts.cad_installation import discover_installation
     expected=Path(target)
     if not expected.is_absolute(): raise ValueError('Absolute document path required')
     model=get(sw,'ActiveDoc')
     if model is None or os.path.normcase(os.path.abspath(get(model,'GetPathName')))!=os.path.normcase(os.path.abspath(str(expected))):
         raise ValueError('Active document target mismatch')
+    payload=dict(process_id=int(get(sw,'GetProcessID')),source=str(expected),action=action,**values)
+    try:
+        return run_bridge(payload)
+    except RuntimeError as exc:
+        if action != "inspect" or "Requestedprocessunavailable" not in "".join(str(exc).split()):
+            raise
+        from scripts.sw_diagnostics import inspect_bound_document
+        return inspect_bound_document(sw, expected, payload["process_id"])
+
+
+def run_bridge(payload, timeout=240):
+    from scripts.cad_installation import discover_installation
     install=Path(discover_installation('solidworks')['executable']).parent
     interop=next((p for p in [install/'api/redist',install] if (p/'SolidWorks.Interop.sldworks.dll').is_file()),None)
     if not interop: raise FileNotFoundError('Installed SOLIDWORKS PIA not found')
-    payload=dict(process_id=int(get(sw,'GetProcessID')),source=str(expected),action=action,**values)
     request=json.dumps(payload,ensure_ascii=False,allow_nan=False)
     if len(request.encode('utf-8'))>MAX_NATIVE_REQUEST_BYTES: raise ValueError('Native request exceeds 1 MiB')
-    proc=subprocess.run(['powershell.exe','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',str(Path(__file__).with_suffix('.ps1')),'-InteropRoot',str(interop)],input=request,capture_output=True,encoding='utf-8',errors='replace',timeout=240,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+    proc=subprocess.run(['powershell.exe','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',str(Path(__file__).with_suffix('.ps1')),'-InteropRoot',str(interop)],input=request,capture_output=True,encoding='utf-8',errors='replace',timeout=timeout,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
     if proc.returncode: raise RuntimeError(proc.stderr.strip() or proc.stdout.strip())
     return json.loads(proc.stdout.lstrip('\ufeff'))
 

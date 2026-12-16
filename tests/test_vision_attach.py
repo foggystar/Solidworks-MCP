@@ -40,6 +40,11 @@ class VisionAttachTests(unittest.TestCase):
         self.assertTrue(self.capture()["png"].startswith("iVBOR"))
         self.dispatch.assert_called_once_with("SldWorks.Application.32")
 
+    def test_passive_probe_never_activates_even_when_opted_in(self):
+        with self.assertRaisesRegex(RuntimeError, "ROT"):
+            sw_vision._request({"action": "probe", "options": {"process_id": 101}})
+        self.dispatch.assert_not_called()
+
     def test_default_never_activates(self):
         os.environ.pop("SW_ATTACH_EXISTING_DISPATCH")
         with self.assertRaisesRegex(RuntimeError, "ROT"):

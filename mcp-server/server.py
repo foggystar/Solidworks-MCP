@@ -27,7 +27,7 @@ import time
 from contextlib import redirect_stdout
 from enum import Enum
 from pathlib import Path
-from typing import Any, Dict, Literal, Optional
+from typing import Annotated, Any, Dict, Literal, Optional
 
 from mcp.server.fastmcp import Context
 from mcp.server.fastmcp.exceptions import ToolError
@@ -626,6 +626,8 @@ class SolidWorksHealthCheckInput(BaseInput):
     """Input for checking the local SolidWorks automation environment."""
 
     start_solidworks: bool = Field(default=False, description="Start/connect SolidWorks for a live COM check.")
+    probe_channels: bool = Field(default=False, description="Passively test main, vision and native binding without Dispatch activation.")
+    process_id: int | None = Field(default=None, gt=0, description="Target existing PID for passive probes.")
     check_motion_type_library: bool = Field(default=True, description="Check for swmotionstudy.tlb availability.")
     response_format: ResponseFormat = Field(default=ResponseFormat.JSON, description="Return format.")
 
@@ -2056,6 +2058,8 @@ def solidworks_health_check(params: SolidWorksHealthCheckInput = SolidWorksHealt
             "missing_com_dependencies": missing,
             "solidworks_detected": solidworks_installed(),
             "server_path": str(SERVER_DIR / "server.py"),
+            "plugin_version": json.loads((REPO_DIR / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))["version"]
+                if (REPO_DIR / ".codex-plugin/plugin.json").exists() else None,
         }
         if params.check_motion_type_library and not missing:
             _load_automation_modules()
@@ -2081,6 +2085,11 @@ def solidworks_health_check(params: SolidWorksHealthCheckInput = SolidWorksHealt
             except Exception as error:
                 checks["resource_status_error"] = str(error)
         issues = []
+        if (params.probe_channels or params.process_id) and not missing:
+            from scripts.sw_diagnostics import probe_channels
+            checks["channels"] = probe_channels(params.process_id)
+            if checks["channels"]["status"] != "ok":
+                issues.append("Passive attach incomplete. Check PID, desktop permissions and channel details.")
         if checks["missing_com_dependencies"]:
             issues.append("Missing Python COM dependencies.")
         if not checks["solidworks_detected"]:
@@ -2464,80 +2473,85 @@ def solidworks_sketch_and_extrude(params: SolidWorksSketchOnPlaneInput) -> str:
     """
 
     def op():
-        sw, model = _active_part_required()
-
-        if params.shape == "circle" and params.radius_mm is None:
-            raise ValueError("shape='circle' requires radius_mm.")
-        if params.shape == "rectangle" and (params.width_mm is None or params.height_mm is None):
-            raise ValueError("shape='rectangle' requires width_mm and height_mm.")
-        if params.shape == "corner_rectangle" and (params.corner_x2_mm is None or params.corner_y2_mm is None):
-            raise ValueError("shape='corner_rectangle' requires corner_x2_mm and corner_y2_mm.")
-        if params.shape == "slot" and (params.slot_end_x_mm is None or params.slot_end_y_mm is None):
-            raise ValueError("shape='slot' requires slot_end_x_mm, slot_end_y_mm and radius_mm.")
-        if params.shape == "slot" and params.radius_mm is None:
-            raise ValueError("shape='slot' requires radius_mm (slot half-width).")
-
-        with sketch(model, params.plane_name) as sketch_ref:
-            if params.shape == "circle":
-                sketch_circle(model, mm(params.center_x_mm), mm(params.center_y_mm), mm(params.radius_mm))
-            elif params.shape == "rectangle":
-                sketch_rectangle(model, mm(params.center_x_mm), mm(params.center_y_mm),
-                                 mm(params.width_mm), mm(params.height_mm))
-            elif params.shape == "corner_rectangle":
-                sketch_corner_rectangle(model, mm(params.center_x_mm), mm(params.center_y_mm),
-                                        mm(params.corner_x2_mm), mm(params.corner_y2_mm))
-            elif params.shape == "slot":
-                sketch_slot(model, mm(params.center_x_mm), mm(params.center_y_mm),
-                            mm(params.slot_end_x_mm), mm(params.slot_end_y_mm), mm(params.radius_mm))
-            elif params.shape == "polygon":
-                sketch_polygon(model, mm(params.center_x_mm), mm(params.center_y_mm),
-                               mm(params.radius_mm or 10.0), params.sides)
-            sketch_quality = None
-            if params.fully_define:
-                from scripts.sw_sketch_quality import fully_define_sketch
-                try:
-                    sketch_quality = fully_define_sketch(model)
-                except Exception as error:
-                    sketch_quality = {"status": "error", "error": str(error)}
-
-        if params.midplane and params.cut:
-            feature = extrude_cut_midplane(model, sketch_ref, mm(params.depth_mm))
-        elif params.midplane:
-            feature = extrude_midplane(model, sketch_ref, mm(params.depth_mm))
-        elif params.cut:
-            feature = extrude_cut(model, sketch_ref, mm(params.depth_mm), direction=params.direction, flip=params.flip)
-        else:
-            feature = extrude_boss(model, sketch_ref, mm(params.depth_mm), direction=params.direction)
-
-        if feature is None:
-            return {
-                "status": "error",
-                "shape": params.shape,
-                "feature_created": False,
-                "sketch_name": str(sketch_ref),
-                "suggestion": (
-                    "The sketch was created but the feature did not build. Check that the profile is "
-                    "closed and does not self-intersect, and that the depth is non-zero in the "
-                    "extrude direction."
-                ),
-            }
-
-        return {
-            "status": "ok",
-            "shape": params.shape,
-            "feature_created": True,
-            "feature_name": get_com_member(feature, "Name"),
-            "sketch_name": str(sketch_ref),
-            "depth_mm": params.depth_mm,
-            "operation": "cut" if params.cut else ("midplane" if params.midplane else "boss"),
-            "fully_defined": bool(sketch_quality and sketch_quality.get("status") == "pass"),
-            "sketch_quality": sketch_quality,
-            "dimensions": list_feature_dimensions(model, str(sketch_ref)),
-            "feature_dimensions": list_feature_dimensions(model, str(get_com_member(feature, "Name"))),
-            "document": _model_summary(model),
-        }
+        _, model = _active_part_required()
+        return _sketch_and_extrude(model, params)
 
     return _run_locked(op, params.response_format)
+
+
+def _sketch_and_extrude(model, params, *, require_definition=False):
+    if params.shape == "circle" and params.radius_mm is None:
+        raise ValueError("shape='circle' requires radius_mm.")
+    if params.shape == "rectangle" and (params.width_mm is None or params.height_mm is None):
+        raise ValueError("shape='rectangle' requires width_mm and height_mm.")
+    if params.shape == "corner_rectangle" and (params.corner_x2_mm is None or params.corner_y2_mm is None):
+        raise ValueError("shape='corner_rectangle' requires corner_x2_mm and corner_y2_mm.")
+    if params.shape == "slot" and (params.slot_end_x_mm is None or params.slot_end_y_mm is None):
+        raise ValueError("shape='slot' requires slot_end_x_mm, slot_end_y_mm and radius_mm.")
+    if params.shape == "slot" and params.radius_mm is None:
+        raise ValueError("shape='slot' requires radius_mm (slot half-width).")
+
+    with sketch(model, params.plane_name) as sketch_ref:
+        if params.shape == "circle":
+            sketch_circle(model, mm(params.center_x_mm), mm(params.center_y_mm), mm(params.radius_mm))
+        elif params.shape == "rectangle":
+            sketch_rectangle(model, mm(params.center_x_mm), mm(params.center_y_mm),
+                             mm(params.width_mm), mm(params.height_mm))
+        elif params.shape == "corner_rectangle":
+            sketch_corner_rectangle(model, mm(params.center_x_mm), mm(params.center_y_mm),
+                                    mm(params.corner_x2_mm), mm(params.corner_y2_mm))
+        elif params.shape == "slot":
+            sketch_slot(model, mm(params.center_x_mm), mm(params.center_y_mm),
+                        mm(params.slot_end_x_mm), mm(params.slot_end_y_mm), mm(params.radius_mm))
+        elif params.shape == "polygon":
+            sketch_polygon(model, mm(params.center_x_mm), mm(params.center_y_mm),
+                           mm(params.radius_mm or 10.0), params.sides)
+        sketch_quality = None
+        if params.fully_define:
+            from scripts.sw_sketch_quality import fully_define_sketch
+            try:
+                sketch_quality = fully_define_sketch(model)
+            except Exception as error:
+                if require_definition:
+                    raise
+                sketch_quality = {"status": "error", "error": str(error)}
+
+    if params.midplane and params.cut:
+        feature = extrude_cut_midplane(model, sketch_ref, mm(params.depth_mm))
+    elif params.midplane:
+        feature = extrude_midplane(model, sketch_ref, mm(params.depth_mm))
+    elif params.cut:
+        feature = extrude_cut(model, sketch_ref, mm(params.depth_mm), direction=params.direction, flip=params.flip)
+    else:
+        feature = extrude_boss(model, sketch_ref, mm(params.depth_mm), direction=params.direction)
+
+    if feature is None:
+        return {
+            "status": "error",
+            "shape": params.shape,
+            "feature_created": False,
+            "sketch_name": str(sketch_ref),
+            "suggestion": (
+                "The sketch was created but the feature did not build. Check that the profile is "
+                "closed and does not self-intersect, and that the depth is non-zero in the "
+                "extrude direction."
+            ),
+        }
+
+    return {
+        "status": "ok",
+        "shape": params.shape,
+        "feature_created": True,
+        "feature_name": get_com_member(feature, "Name"),
+        "sketch_name": str(sketch_ref),
+        "depth_mm": params.depth_mm,
+        "operation": "cut" if params.cut else ("midplane" if params.midplane else "boss"),
+        "fully_defined": bool(sketch_quality and sketch_quality.get("status") == "pass"),
+        "sketch_quality": sketch_quality,
+        "dimensions": list_feature_dimensions(model, str(sketch_ref)),
+        "feature_dimensions": list_feature_dimensions(model, str(get_com_member(feature, "Name"))),
+        "document": _model_summary(model),
+    }
 
 
 @mcp.tool(
@@ -2714,48 +2728,52 @@ def solidworks_pattern(params: SolidWorksPatternInput) -> str:
     """Create a linear or circular pattern of an existing feature (e.g. a hole or boss)."""
 
     def op():
-        sw, model = _active_part_required()
-        if params.pattern_type == "linear":
-            direction = {"x": (1.0, 0.0, 0.0), "y": (0.0, 1.0, 0.0), "z": (0.0, 0.0, 1.0)}[params.direction]
-            feature = linear_pattern(
-                model, params.feature_name,
-                direction[0], direction[1], direction[2],
-                mm(params.spacing_mm), params.count,
-            )
-        else:
-            if not params.axis_name:
-                return {
-                    "status": "error",
-                    "suggestion": "Circular pattern requires axis_name (a reference axis or a circular edge).",
-                }
-            feature = circular_pattern(
-                model, params.feature_name, params.axis_name,
-                math.radians(params.angle_deg), params.count, params.equal_spacing,
-            )
-        try:
-            model.ClearSelection2(True)
-        except Exception:
-            pass
-        if feature is None:
-            return {
-                "status": "error",
-                "feature_created": False,
-                "suggestion": (
-                    f"Pattern failed for feature {params.feature_name!r}. Confirm the feature name exists "
-                    "(solidworks_inspect_configurations or the FeatureManager tree) and that the seed "
-                    "feature has a valid direction/axis."
-                ),
-            }
-        return {
-            "status": "ok",
-            "feature_created": True,
-            "feature_name": get_com_member(feature, "Name"),
-            "pattern_type": params.pattern_type,
-            "count": params.count,
-            "seed_feature": params.feature_name,
-        }
+        _, model = _active_part_required()
+        return _pattern(model, params)
 
     return _run_locked(op, params.response_format)
+
+
+def _pattern(model, params):
+    if params.pattern_type == "linear":
+        direction = {"x": (1.0, 0.0, 0.0), "y": (0.0, 1.0, 0.0), "z": (0.0, 0.0, 1.0)}[params.direction]
+        feature = linear_pattern(
+            model, params.feature_name,
+            direction[0], direction[1], direction[2],
+            mm(params.spacing_mm), params.count,
+        )
+    else:
+        if not params.axis_name:
+            return {
+                "status": "error",
+                "suggestion": "Circular pattern requires axis_name (a reference axis or a circular edge).",
+            }
+        feature = circular_pattern(
+            model, params.feature_name, params.axis_name,
+            math.radians(params.angle_deg), params.count, params.equal_spacing,
+        )
+    try:
+        model.ClearSelection2(True)
+    except Exception:
+        pass
+    if feature is None:
+        return {
+            "status": "error",
+            "feature_created": False,
+            "suggestion": (
+                f"Pattern failed for feature {params.feature_name!r}. Confirm the feature name exists "
+                "(solidworks_inspect_configurations or the FeatureManager tree) and that the seed "
+                "feature has a valid direction/axis."
+            ),
+        }
+    return {
+        "status": "ok",
+        "feature_created": True,
+        "feature_name": get_com_member(feature, "Name"),
+        "pattern_type": params.pattern_type,
+        "count": params.count,
+        "seed_feature": params.feature_name,
+    }
 
 
 @mcp.tool(
@@ -4001,6 +4019,70 @@ def read_artifact_resource(artifact_id: str) -> bytes:
     if metadata["next_offset"] is not None:
         raise ValueError("文件超过内联资源大小，请使用 cadstudio_read_artifact 分块读取")
     return data
+
+
+import batch
+
+
+class ExtrudeStep(SolidWorksSketchOnPlaneInput):
+    model_config = ConfigDict(allow_inf_nan=False)
+    op: Literal["sketch_and_extrude"]
+    alias: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
+    fully_define: bool = True
+
+    @model_validator(mode="after")
+    def complete_profile(self):
+        required = {"circle": ("radius_mm",), "rectangle": ("width_mm", "height_mm"),
+                    "corner_rectangle": ("corner_x2_mm", "corner_y2_mm"),
+                    "slot": ("slot_end_x_mm", "slot_end_y_mm", "radius_mm"), "polygon": ("radius_mm",)}
+        if any(getattr(self, k) is None for k in required[self.shape]):
+            raise ValueError("Incomplete profile dimensions")
+        if self.feature_name is not None:
+            raise ValueError("Use alias to reference a new feature")
+        return self
+
+
+class PatternStep(SolidWorksPatternInput):
+    model_config = ConfigDict(allow_inf_nan=False)
+    op: Literal["pattern"]
+    alias: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
+
+
+class PlanInput(batch.Batch):
+    steps: list[Annotated[ExtrudeStep | PatternStep | batch.DimensionStep | batch.PlaceStep,
+                          Field(discriminator="op")]] = Field(min_length=1, max_length=128)
+
+
+def _plan(params):
+    def extrude(model, step):
+        return _sketch_and_extrude(model, step, require_definition=step.fully_define)
+
+    return _run_locked(lambda: batch.run(params, extrude, _pattern, _set_component_fixed),
+                       ResponseFormat.JSON)
+
+
+@mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
+def sw_model_snapshot(params: batch.Snapshot) -> str:
+    """一次读取活动文档、配置、版本戳、特征、草图、尺寸、质量和包围盒。返回批处理所需 target。"""
+    return _run_locked(lambda: batch.snapshot(params), ResponseFormat.JSON)
+
+
+@mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
+def sw_verify_geometry(params: batch.Verification) -> str:
+    """自动验收原生几何、约束、尺寸、PCB 焊孔轴线、针脚对应、座面高度、插入方向及干涉，不重建。"""
+    return _plan(params)
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False})
+def sw_place_components(params: batch.PlacementBatch) -> str:
+    """批量插入或定位装配组件。完整旋转矩阵、平移和坐标系对齐。先 dry_run 再提交 plan_digest，重建回读，不保存。"""
+    return _plan(params)
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False})
+def sw_execute_plan(params: PlanInput) -> str:
+    """批量建模计划。改尺寸、草图拉伸、阵列或装配定位。用 $alias 引用种子。先 dry_run 再提交 plan_digest，不保存。"""
+    return _plan(params)
 
 
 from scripts.sw_native_wire import register_tools as _register_native_wire_tools
