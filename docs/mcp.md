@@ -6,6 +6,14 @@ SolidWorks 是 Windows 桌面 COM 应用，不适合远程多客户端并发；�
 
 远程场景可用 `--transport streamable-http`。HTTP 提供 76 个基础工具，不注册本地视觉工具、模式询问和审查提示词。请仍然只接一个客户端。
 
+## 保存和关闭文档
+
+从 1.4.3 起，`solidworks_close_documents` 默认只关闭已保存且没有待保存修改的活动文档。未命名的新文档需要先通过 `solidworks_save_document` 指定保存路径。
+
+- `save_changes=false` 是默认值。发现待保存的修改就停止，保留文档供用户检查。
+- 只有在用户授权保存时才传 `save_changes=true`。工具会先检查目标路径和可写状态，逐份保存有修改的文件，核对保存结果和保存标记。保存失败时停止关闭，已保存的文件不会回滚。
+- `close_all=true` 作用于绑定实例中的全部文档，包括已加载的引用文档。保存过程中若打开的文档集合发生变化，重新检查现场后再决定如何处理。多文档操作结束后核对 `saved_paths` 和返回状态。
+
 ## 在插件外启动服务
 
 使用 Codex 插件时，客户端会自动启动服务。如需在其他 MCP 客户端配置 stdio，请把工作目录设为仓库根目录，使用与 [插件配置](../.mcp.json) 相同的命令。
@@ -218,7 +226,7 @@ uv run --frozen --python 3.13 python mcp-server/server.py --transport streamable
 | `solidworks_add_component` | 向活动装配体添加零件/子装配体，可选固定组件 | 是 |
 | `solidworks_set_component_fixed` | 按组件名关键字固定或浮动装配体组件 | 是 |
 | `solidworks_save_document` | 保存或另存为活动文档 | 是 |
-| `solidworks_close_documents` | 关闭活动文档或全部文档 | 是，可能丢弃未保存修改 |
+| `solidworks_close_documents` | 关闭活动文档或全部文档 | 是，显式指定 `save_changes=true` 会先写回原文件 |
 | `solidworks_add_coincident_mate` | 在两个组件的指定基准面/特征之间添加重合 Mate | 是 |
 | `solidworks_add_distance_mate` | 在两个组件的指定基准面/特征之间添加距离 Mate | 是 |
 | `solidworks_add_concentric_mate` | 按圆柱面半径范围添加同心 Mate，可选择是否锁转 | 是 |

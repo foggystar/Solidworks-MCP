@@ -32,7 +32,7 @@ from typing import Annotated, Any, Dict, Literal, Optional
 from mcp.server.fastmcp import Context
 from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import CallToolResult, TextContent
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 _MCP_STDOUT = sys.stdout
@@ -55,6 +55,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 from scripts.sw_preflight import missing_com_dependencies, solidworks_installed  # noqa: E402
 from scripts.core.execution import normalize_tool_payload  # noqa: E402
+from scripts.output_paths import child_path, output_name  # noqa: E402
 from artifact_access import ArtifactAccess, MAX_INLINE  # noqa: E402
 from document_identity import has_bound_document, verify_bound_document  # noqa: E402
 from instance import connection_pending, current as current_binding, selected as selected_binding  # noqa: E402
@@ -861,6 +862,7 @@ class DesignSpecBuildInput(BaseInput):
 class SolidWorksRecoverInput(BaseInput):
     """Input for diagnosing and recovering a blocked SolidWorks session."""
 
+    response_format: ResponseFormat = ResponseFormat.JSON
     dismiss_dialogs: bool = Field(
         default=False,
         description=(
@@ -922,8 +924,10 @@ class SolidWorksSaveDocumentInput(BaseInput):
 class SolidWorksCloseDocumentsInput(BaseInput):
     """Input for closing SolidWorks documents."""
 
-    close_all: bool = Field(default=False, description="Close all documents when true; otherwise close active document.")
-    save_changes: bool = Field(default=False, description="Whether SolidWorks should save changed documents when closing all.")
+    close_all: bool = Field(default=False, strict=True, description="Close all documents when true; otherwise close active document.")
+    save_changes: bool = Field(default=False, strict=True, description=(
+        "Save changed documents to their existing paths before closing. False refuses to discard edits. "
+        "Save untitled documents separately first."))
     response_format: ResponseFormat = Field(default=ResponseFormat.JSON, description="Return format.")
 
 
@@ -1097,11 +1101,14 @@ class SolidWorksPackAndGoInput(BaseInput):
     response_format: ResponseFormat = Field(default=ResponseFormat.JSON, description="Return format.")
 
 
+ReviewName = Annotated[str, AfterValidator(output_name)]
+
+
 class SolidWorksReviewInput(BaseInput):
     """Input for exporting previews and a review report."""
 
     output_dir: str = Field(..., min_length=1, description="Directory for BMP previews and JSON report.")
-    basename: str = Field(default="mcp_review", min_length=1, max_length=80, description="Output filename prefix.")
+    basename: ReviewName = Field(default="mcp_review", min_length=1, max_length=80, description="Output filename prefix.")
     response_format: ResponseFormat = Field(default=ResponseFormat.JSON, description="Return format.")
 
 
@@ -1137,7 +1144,7 @@ class SolidWorksReviewDrawingInput(BaseInput):
     spec_path: str = Field(..., min_length=1, description="Existing DrawingSpec v1 JSON path.")
     output_dir: str = Field(..., min_length=1, description="Directory for review reports and previews.")
     pdf_path: Optional[str] = Field(default=None, description="Optional exported PDF for vector text evidence.")
-    basename: str = Field(default="drawing_review", min_length=1, max_length=80)
+    basename: ReviewName = Field(default="drawing_review", min_length=1, max_length=80)
     response_format: ResponseFormat = Field(default=ResponseFormat.JSON, description="Return format.")
 
     @field_validator("drawing_path")
@@ -1172,7 +1179,7 @@ class SolidWorksInspectDrawingInput(BaseInput):
 
     drawing_path: str = Field(..., min_length=1, description="Existing .SLDDRW drawing path.")
     output_dir: str = Field(..., min_length=1, description="Directory for structural report and previews.")
-    basename: str = Field(default="drawing_inspect", min_length=1, max_length=80)
+    basename: ReviewName = Field(default="drawing_inspect", min_length=1, max_length=80)
     paper_size_hint: Optional[str] = Field(default=None, pattern="^(A4|A3|A2|A1|A0)$")
     response_format: ResponseFormat = Field(default=ResponseFormat.JSON, description="Return format.")
 
@@ -1960,11 +1967,11 @@ def cadstudio_create_ocp_loft(params: CadStudioOcpLoftInput) -> str:
     """Create and reopen a real parameterized OCP loft without arbitrary geometry code execution."""
 
     def op():
-        from scripts.advanced_geometry_ocp import execute_ocp_loft
+        from scripts.ocp_worker import run_ocp
 
         input_path = Path(os.path.expandvars(params.input_path)).expanduser().resolve()
         output_dir = Path(os.path.expandvars(params.output_dir)).expanduser().resolve()
-        return execute_ocp_loft(input_path, output_dir)
+        return run_ocp("loft", input_path, output_dir)
 
     return _run_locked(op, params.response_format, load_automation=False)
 
@@ -1983,11 +1990,11 @@ def cadstudio_create_ocp_surface(params: CadStudioOcpSurfaceInput) -> str:
     """Create smooth loft, sweep, knit, or thicken geometry through a strict structured whitelist."""
 
     def op():
-        from scripts.advanced_surface_ocp import execute_advanced_surface
+        from scripts.ocp_worker import run_ocp
 
         input_path = Path(os.path.expandvars(params.input_path)).expanduser().resolve()
         output_dir = Path(os.path.expandvars(params.output_dir)).expanduser().resolve()
-        return execute_advanced_surface(input_path, output_dir)
+        return run_ocp("surface", input_path, output_dir)
 
     return _run_locked(op, params.response_format, load_automation=False)
 
@@ -3066,6 +3073,8 @@ def design_spec_validate(params: DesignSpecValidateInput) -> str:
     Returns every problem at once (not just the first) plus manufacturing warnings such as
     a fillet radius exceeding half the plate thickness.
     """
+    # Validation must work before a COM tool has initialized the lazy automation imports.
+    from scripts.design_spec import load_design_spec
     result = load_design_spec(params.spec_path)
     return _result(result, params.response_format)
 
@@ -3252,25 +3261,78 @@ def solidworks_save_document(params: SolidWorksSaveDocumentInput = SolidWorksSav
     annotations={
         "readOnlyHint": False,
         "destructiveHint": True,
-        "idempotentHint": True,
+        "idempotentHint": False,
         "openWorldHint": False,
     },
 )
 def solidworks_close_documents(params: SolidWorksCloseDocumentsInput = SolidWorksCloseDocumentsInput()) -> str:
-    """Close the active document or all documents in the current SolidWorks session."""
+    """Close the active document or all documents. Never discard unsaved changes."""
 
     def op():
+        from scripts.sw_live_preview import _same_document
+
         sw, model = _active_model_required()
+        docs = list(get_com_member(sw, "GetDocuments") or ()) if params.close_all else [model]
+        if not any(doc is model or _same_document(doc, model) for doc in docs):
+            raise RuntimeError("Cannot confirm the active document in the document list")
+
+        def dirty(doc):
+            flag = get_com_member(doc, "GetSaveFlag")
+            if flag not in (True, False, -1):
+                raise RuntimeError("Cannot determine whether the document has unsaved changes")
+            return bool(flag)
+
+        # Preflight the entire set before writing the first file.
+        pending = []
+        paths = []
+        for doc in docs:
+            path = get_com_member(doc, "GetPathName")
+            if not isinstance(path, str) or not path:
+                raise ValueError("Save the untitled document to a chosen path before closing")
+            paths.append(path)
+            if dirty(doc):
+                if not params.save_changes or get_com_member(doc, "IsOpenedReadOnly") != 0:
+                    raise ValueError(f"Unsaved changes in {path}. No documents closed.")
+                pending.append((doc, path))
+
+        saved = []
+        try:
+            for doc, path in pending:
+                if (get_com_member(doc, "GetPathName") != path or not save_document(doc) or dirty(doc)
+                        or get_com_member(doc, "GetPathName") != path):
+                    raise RuntimeError(f"Could not verify save of {path}")
+                saved.append(path)
+            active = sw.ActiveDoc
+            if active is not model and (active is None or not _same_document(active, model)):
+                raise RuntimeError("Active document changed during close preparation")
+            if [get_com_member(doc, "GetPathName") for doc in docs] != paths or any(dirty(doc) for doc in docs):
+                raise RuntimeError("Document changed during close preparation")
+            if params.close_all:
+                current = get_com_member(sw, "GetDocuments") or ()
+                if sorted(get_com_member(doc, "GetPathName") for doc in current) != sorted(paths):
+                    raise RuntimeError("Open documents changed")
+        except Exception as exc:
+            # A rejected COM call can follow successful writes. Report those
+            # files even when Save3 raised instead of returning an error code.
+            return dict(status="error", error_type=type(exc).__name__, message=f"{exc}. No documents closed.",
+                        saved_paths=saved, closed=[])
         if params.close_all:
-            sw.CloseAllDocuments(bool(params.save_changes))
-            # 文档已关闭，其 ISketch 引用必须立即释放；否则常驻进程会一直持有
-            # 已关闭文档的 COM 对象，导致 SolidWorks 侧无法释放文档。
+            # IncludeUnsaved is a discard switch, not a save request.
+            ok = sw.CloseAllDocuments(False)
             clear_sketch_selection_cache()
-            return {"status": "ok", "closed": "all", "save_changes": params.save_changes}
+            if not ok or get_com_member(sw, "GetDocuments"):
+                return dict(status="error", message="Not all documents were closed. Check open documents.",
+                            saved_paths=saved)
+            return dict(status="ok", closed="all", save_changes=params.save_changes, saved_paths=saved)
         title = get_com_member(model, "GetTitle")
-        sw.CloseDoc(title)
+        if not title or dirty(model):
+            raise RuntimeError("Cannot safely close the active document")
         clear_sketch_selection_cache(model)
-        return {"status": "ok", "closed": title}
+        sw.CloseDoc(title)
+        if any(get_com_member(doc, "GetTitle") == title and get_com_member(doc, "Visible", default=True)
+               for doc in get_com_member(sw, "GetDocuments") or ()):
+            return dict(status="error", message="Document still open", saved_paths=saved)
+        return dict(status="ok", closed=title, saved_paths=saved)
 
     return _run_locked(op, params.response_format)
 
@@ -3726,8 +3788,9 @@ def solidworks_review_active(params: SolidWorksReviewInput) -> str:
 
 def _drawing_report_path(output_dir: Path, basename: str) -> Path:
     """@brief 返回工程图子技能报告路径。"""
+    report = child_path(output_dir, f"{output_name(basename)}.json")
     output_dir.mkdir(parents=True, exist_ok=True)
-    return output_dir / f"{basename}.json"
+    return report
 
 
 @mcp.tool(
@@ -3772,7 +3835,7 @@ def solidworks_review_drawing(params: SolidWorksReviewDrawingInput) -> str:
             structure = drawing_inspect_structure(drawing_model)
         previews = drawing_save_review_previews(
             drawing_model,
-            output_dir / "previews",
+            child_path(output_dir, "previews"),
             basename=params.basename,
             views=("front", "top", "right"), sw=sw,
         )
@@ -3813,7 +3876,7 @@ def solidworks_inspect_drawing(params: SolidWorksInspectDrawingInput) -> str:
             structure = drawing_inspect_structure(drawing_model, paper_size_hint=params.paper_size_hint)
         previews = drawing_save_review_previews(
             drawing_model,
-            output_dir / "previews",
+            child_path(output_dir, "previews"),
             basename=params.basename,
             views=("front", "top", "right"), sw=sw,
         )
@@ -4081,6 +4144,7 @@ def solidworks_validate_motion_study(params: SolidWorksMotionValidationInput = S
 
 class ArtifactReadInput(BaseInput):
     """@brief 使用交付 ID 取回图片或有界文件块，禁止传任意本地路径。"""
+    response_format: ResponseFormat = ResponseFormat.JSON
     artifact_id: str = Field(..., pattern=r"^mcp-[0-9a-f]{32}-[0-9]{1,5}$")
     offset: int = Field(default=0, ge=0)
     max_bytes: int = Field(default=1024 * 1024, ge=1, le=MAX_INLINE)

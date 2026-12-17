@@ -334,6 +334,12 @@ def set_custom_properties(
             raise ValueError("属性名不能为空")
         value = str(raw_value)
         add_status = int(manager.Add3(name, PROPERTY_TYPES[property_type], value, 2))
+        # SW 2024 may accept Add3 without marking the document dirty. Preserve
+        # the edit even if the subsequent readback or another property fails.
+        if add_status == 0 and not get_com_member(model, "GetSaveFlag"):
+            get_com_member(model, "SetSaveFlag")
+            if not get_com_member(model, "GetSaveFlag"):
+                raise RuntimeError("Custom property changed without a save flag. Save the document before closing.")
         readback = read_custom_property(model, name, configuration_name=configuration_name)
         verified = add_status == 0 and readback["exists"] and readback["raw"] == value
         results.append({

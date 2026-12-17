@@ -832,11 +832,14 @@ def save_document(model, file_path=None):
     else:
         success = model.Save3(1, errors, warnings)
 
-    if success:
-        print(f"保存成功: {file_path or get_com_member(model, 'GetPathName')}")
-    else:
-        print(f"保存失败, 错误码: {errors.value}, 警告码: {warnings.value}")
-    return bool(success)
+    # makepy returns (retval, Errors, Warnings). Even (False, ...) is truthy.
+    if isinstance(success, tuple):
+        if len(success) != 3:
+            return False
+        success, error_code, _ = success
+        if error_code != 0:
+            return False
+    return success in (True, -1) and errors.value == 0
 
 
 def mm(value):

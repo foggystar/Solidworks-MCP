@@ -22,8 +22,10 @@ from typing import Any
 
 if __package__:
     from .core.contracts import preview_manifest_for_artifact, sha256_file, write_json_contract
+    from .output_paths import output_name, versioned_target as _versioned_target
 else:
     from core.contracts import preview_manifest_for_artifact, sha256_file, write_json_contract
+    from output_paths import output_name, versioned_target as _versioned_target
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -43,19 +45,6 @@ ADVANCED_OCCT_FORMATS = {"step", "stp", "iges", "igs", "brep", "glb"}
 
 def _feature_params(feature: dict[str, Any]) -> dict[str, Any]:
     return feature.get("parameters") if isinstance(feature.get("parameters"), dict) else {}
-
-
-def _versioned_target(out_dir: Path, name: str, extension: str) -> Path:
-    """@brief 生成不覆盖旧产物的版本化目标路径。"""
-    target = out_dir / f"{name}.{extension}"
-    if not target.exists():
-        return target
-    version = 2
-    while True:
-        candidate = out_dir / f"{name}_v{version}.{extension}"
-        if not candidate.exists():
-            return candidate
-        version += 1
 
 
 def _run_occt_service(document_path: Path, out_dir: Path, formats: list[str]) -> dict[str, Any]:
@@ -551,6 +540,7 @@ def export_headless(document_path: Path, out_dir: Path, formats: list[str]) -> d
     """@brief 将 NeutralCadDocument 写成开放格式产物。"""
     try:
         document = _validate_document(json.loads(document_path.read_text(encoding="utf-8")))
+        name = output_name(document["documentId"]).replace(" ", "_")
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         return {
             "backend": "headless_open_format",
@@ -563,7 +553,6 @@ def export_headless(document_path: Path, out_dir: Path, formats: list[str]) -> d
             "retryable": False,
             "error_code": "invalid_neutral_document",
         }
-    name = str(document.get("documentId") or document_path.stem).replace(" ", "_")
     out_dir.mkdir(parents=True, exist_ok=True)
     triangles, limitations, mesh_blocked = _triangles(document)
     unsupported_2d = _unsupported_2d_features(document)

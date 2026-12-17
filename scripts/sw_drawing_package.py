@@ -10,6 +10,7 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from scripts.drawing_spec import validate_drawing_spec
+from scripts.output_paths import child_path
 from scripts.sw_connect import get_com_member
 from scripts.sw_com import command_batch
 from scripts.sw_document_data import _active_configuration_name
@@ -44,12 +45,13 @@ def generate_package(spec_source, output_dir, drawing_filename="drawing.slddrw",
     if Path(drawing_filename).name != drawing_filename or not _valid_filename(drawing_filename) or Path(drawing_filename).suffix.casefold() != ".slddrw":
         raise ValueError("drawing_filename 必须是合法的 SLDDRW 文件名")
     output = Path(output_dir).expanduser().resolve()
-    drawing_path = output / drawing_filename
-    pdf_path = drawing_path.with_suffix(".pdf")
-    report_path = output / (drawing_path.stem + "_review_report.json")
+    drawing_path = child_path(output, drawing_filename)
+    preview_dir = child_path(output, "previews")
+    pdf_path = child_path(output, drawing_path.with_suffix(".pdf").name)
+    report_path = child_path(output, drawing_path.stem + "_review_report.json")
     for path in (drawing_path, pdf_path, report_path):
-        if path.is_symlink() or (path.exists() and not overwrite):
-            raise ValueError("输出已存在或为符号链接，拒绝覆盖")
+        if path.exists() and not overwrite:
+            raise ValueError("输出已存在，拒绝覆盖")
     auto_front = auto_front_requested(spec)
     native = requires_native_drawing(spec) or requires_view_automation(spec)
     infer_model_size = "modelSizeMm" not in spec
@@ -170,7 +172,7 @@ def generate_package(spec_source, output_dir, drawing_filename="drawing.slddrw",
                     structure = inspect_drawing_structure(drawing, paper_size_hint=spec["paperSize"], title_block_box=generation["layout"].get("title_block_box"))
                 generation["structure"] = structure
                 pdf_ok = export_sheet_to_pdf(drawing, str(pdf_path), sw_app=session.sw)
-                previews = save_review_previews(drawing, output / "previews", basename=drawing_path.stem, views=("front",), sw=session.sw)
+                previews = save_review_previews(drawing, preview_dir, basename=drawing_path.stem, views=("front",), sw=session.sw)
                 preview_evidence = [inspect_bmp_preview(path) for path in previews]
                 geometry = None
                 if spec.get("holeRequirements"):
