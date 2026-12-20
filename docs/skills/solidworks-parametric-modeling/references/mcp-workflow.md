@@ -13,6 +13,7 @@
 
 - 用 `sw_windows` 确定已有实例的 PID，按 `process_id` 调用 `sw_see`。核对窗口、文档路径、配置和组件实例。将这次返回的 `title` 原样传给 `expected_title`。同名文件仅靠标题无法区分。用户切换文档、改变配置或开始编辑时暂停，重新核对目标。
 - 观察特征树和工具栏用 `scope="window"`。局部截图使用当前帧的 0–1 比例。通过 `sw_pick` 定位时传本帧 `frame_id`、`crop_box` 和相对坐标。窗口缩放、视图或布局变化后重新取图。空孔、遮挡和透明件可能导致误选，写入前核对原生对象。
+- 装配体添加配合优先调用原生配合接口，并优先引用组件默认基准面、命名参考基准面/基准轴或已确认的几何对象，减少依赖 `sw_pick` 屏幕选面；若当前可用工具缺少浮动或配合能力，如实报告阻塞，严禁改用固定（`Fix`）摆位冒充已配合。
 - 可见模式下按任务选择主控草图、主体、接口、重复结构、装配与验收等关键节点展示。用 `sw_show_feature` 逐项高亮并确认 `foreground`、`selection_restored`，按需用 `sw_views` 看内部并检查视图恢复。未取得前台时如实说明。不要逐笔停顿。
 - 后台模式不主动切换窗口、调整相机或选择。跳过 `sw_show_feature`、`sw_views` 和 `sw_pick`。已有窗口仍可能显示普通建模命令的结果，不能保证桌面完全不变。
 - 串行操作。弹窗或超时先用 `sw_dialogs` 检查，等待恢复并核对现场，勿并发补发、代替用户确认或隐去未恢复状态。
@@ -24,7 +25,8 @@
 | 了解当前配置 | `sw_parametric_audit` 给出活动特征、草图、方程和待查项。独立零件和其他配置需另查。 |
 | 分析草图 | `sw_sketch_inspect` 传 `sketch_name`，核对几何关系、构造线、Fix、尺寸和块实例。完全定义仍要验证改参方向。 |
 | 寻找修改入口 | `sw_feature_dependencies` 传 `feature_name`，沿直接父项逐层回溯，查子项、终止条件和尺寸。文档外部引用总数无法归属到特定特征。 |
-| 追查配合 | `sw_mate_inspect` 按配合名或组件名核对两侧几何与引用。再到相应零件查驱动和公差。 |
+| 追查配合 | 用 `sw_mate_inspect` 按本级配合名或组件实例名核对两侧引用、几何信息与压缩状态。它不返回配合错误或组件固定状态。再到相应零件查驱动和公差。 |
+| 核对配合错误与固定状态 | 对已保存的目标装配体，用 `sw_verify_geometry` 的 `verification.mate_issues` 核对未压缩配合的问题。只查配合时保持 `checks.interference=false`。用 `solidworks_inspect_native_geometry` 的 `components[].fixed_component` 核对各实例是否固定。浮动组件仍可能被配合完全约束。工具不可用或证据缺失时标为未验证。 |
 | 同一文档改前改后 | 修改前 `sw_baseline`，保留 ID。关档或重载前，在同一配置、视角和窗口布局下用 `sw_compare`。新基线覆盖旧基线。 |
 | 比较两个文件 | `sw_compare_models` 按旧、新传同类型文件的绝对路径 `left`、`right`。复核配置、改名、尺寸语义和单位。 |
 | 审查项目 | `sw_project_audit` 传本地目录，按 `next_offset` 翻页直到为空。区分 `page_summary` 与全目录数量，列出跳过、失败和未读部分。用户要求保存时才设 `save_report=true`，每页单独生成 HTML。 |
