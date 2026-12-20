@@ -2,6 +2,8 @@
 
 让 Codex 在你已打开的 SolidWorks 窗口里查看模型、演示建模步骤、修改零件和检查装配。
 
+1.4.4 更新了[参数化建模 Skill](docs/skills/solidworks-parametric-modeling/SKILL.md)，说明何时使用全局变量、如何安排圆角与倒角，以及怎样核验装配配合和改参后的组件位置。已安装插件的用户可直接查看[更新命令](#更新-codex-插件)。
+
 1.4.2 新增[快速建模 Skill](docs/skills/solidworks-fast-modeling/SKILL.md)。将连续改参、草图拉伸、阵列或装配定位合成一批操作，先预检，再按授权执行并核对结果。[原生建模示例](docs/native-plan.md)介绍全局变量、尺寸方程、草图关系和特征树命名。
 
 [批量建模与验收指南](docs/batch-modeling.md)涵盖项目审查、批量改尺寸、装配坐标系对齐和按针号验收。支持先预检，执行后回读，不自动保存。
@@ -28,6 +30,27 @@ codex plugin add solidworks@foggystar
 ```
 
 打开模型，在 Codex 新对话中输入 **“使用 SolidWorks MCP”**，再接上表中的任一指令。每次对话首次使用时询问操作模式，默认可见。
+
+### 更新 Codex 插件
+
+**通过插件市场安装的用户**可在 PowerShell 中运行以下命令，刷新市场并查看已安装版本。
+
+```powershell
+codex plugin marketplace upgrade foggystar
+codex plugin list --marketplace foggystar --json
+```
+
+如果刷新成功后 `installed` 中的版本仍低于目标版本，再运行 `codex plugin add solidworks@foggystar`。
+
+**已克隆本仓库的用户**也可以在仓库根目录直接运行[更新脚本](scripts/update_codex_plugin.ps1)，无需再执行上面的命令。
+
+```powershell
+.\scripts\update_codex_plugin.ps1
+```
+
+脚本按插件市场跟踪的分支（如 `main` 或 `dev`）检查远端版本，只有版本号升高时才更新。本地未推送的改动和同版本的 Skill 修改都会跳过。
+
+更新后在 Codex 中**新建对话**加载新版。若 Windows 提示 `failed to back up plugin cache entry`，先结束使用该插件的会话，再从独立的 PowerShell 窗口重试。
 
 ## 选择建模 Skill
 
