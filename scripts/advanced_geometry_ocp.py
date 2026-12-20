@@ -10,11 +10,7 @@ import hashlib
 import importlib.util
 import json
 import math
-import os
 import re
-import sys
-import threading
-from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -25,39 +21,6 @@ _TOP_FIELDS = {"schemaVersion", "modelId", "units", "operation", "solid", "ruled
 _SECTION_FIELDS = {"id", "type", "z", "center", "radius", "majorRadius", "minorRadius", "rotationDeg", "points"}
 _SECTION_TYPES = {"circle", "ellipse", "polygon"}
 _OUTPUTS = {"step", "brep", "stl"}
-_NATIVE_STDOUT_LOCK = threading.Lock()
-
-
-@contextmanager
-def _suppress_native_stdout():
-    """@brief 临时抑制 OCCT 的 C++ 标准输出，避免污染 CLI/MCP JSON。
-
-    OCCT 的 STEP reader/writer 会绕过 Python 日志系统直接写进程 stdout。文件描述符
-    重定向是进程级操作，因此必须串行，并在异常路径中无条件恢复原描述符。
-    """
-    with _NATIVE_STDOUT_LOCK:
-        try:
-            if sys.stdout is not None:
-                sys.stdout.flush()
-            saved_stdout = os.dup(1)
-        except (AttributeError, OSError):
-            # pythonw 进程可能没有控制台；此时也没有 CLI stdout 可被污染。
-            yield
-            return
-        null_stdout = None
-        try:
-            null_stdout = os.open(os.devnull, os.O_WRONLY)
-            os.dup2(null_stdout, 1)
-            yield
-        finally:
-            try:
-                if sys.stdout is not None:
-                    sys.stdout.flush()
-                os.dup2(saved_stdout, 1)
-            finally:
-                if null_stdout is not None:
-                    os.close(null_stdout)
-                os.close(saved_stdout)
 
 
 def _now_iso() -> str:
@@ -349,7 +312,10 @@ def _shape_evidence(shape) -> dict[str, Any]:
     BRepGProp.SurfaceProperties_s(shape, surface_props)
     bounds = Bnd_Box()
     BRepBndLib.Add_s(shape, bounds)
-    xmin, ymin, zmin, xmax, ymax, zmax = bounds.Get()
+    # OCCT 8's Get() returns a Limits object unavailable in some Python bindings.
+    low, high = bounds.CornerMin(), bounds.CornerMax()
+    xmin, ymin, zmin = low.X(), low.Y(), low.Z()
+    xmax, ymax, zmax = high.X(), high.Y(), high.Z()
     evidence = {
         "valid": bool(BRepCheck_Analyzer(shape).IsValid()),
         "volumeMm3": float(volume_props.Mass()),
@@ -409,10 +375,9 @@ def _write_shape(shape, target: Path, fmt: str) -> None:
         from OCP.IFSelect import IFSelect_RetDone
         from OCP.STEPControl import STEPControl_AsIs, STEPControl_Writer
 
-        with _suppress_native_stdout():
-            writer = STEPControl_Writer()
-            transfer_status = writer.Transfer(shape, STEPControl_AsIs)
-            write_status = writer.Write(str(target)) if transfer_status == IFSelect_RetDone else None
+        writer = STEPControl_Writer()
+        transfer_status = writer.Transfer(shape, STEPControl_AsIs)
+        write_status = writer.Write(str(target)) if transfer_status == IFSelect_RetDone else None
         if transfer_status != IFSelect_RetDone or write_status != IFSelect_RetDone:
             raise RuntimeError("STEP 写入失败。")
     elif fmt == "brep":
@@ -440,10 +405,9 @@ def _reopen_shape(path: Path, fmt: str):
         from OCP.IFSelect import IFSelect_RetDone
         from OCP.STEPControl import STEPControl_Reader
 
-        with _suppress_native_stdout():
-            reader = STEPControl_Reader()
-            read_status = reader.ReadFile(str(path))
-            transferred_roots = reader.TransferRoots() if read_status == IFSelect_RetDone else 0
+        reader = STEPControl_Reader()
+        read_status = reader.ReadFile(str(path))
+        transferred_roots = reader.TransferRoots() if read_status == IFSelect_RetDone else 0
         if read_status != IFSelect_RetDone or transferred_roots <= 0:
             raise RuntimeError("STEP 重开或实体转换失败。")
         shape = reader.OneShape()

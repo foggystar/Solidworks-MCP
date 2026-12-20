@@ -25,7 +25,7 @@ github:foggystar/Solidworks-MCP#dsh
 
 ## 用 .tgz 安装包固定版本
 
-如果需要单个安装文件，请在上面含 `package.json` 的文件夹中打开 PowerShell，用 npm 打包。以 1.4.2 为例，打包后才会生成 `release-output\dsh-solidworks-1.4.2.tgz`。请保留安装用的压缩包。
+如果需要单个安装文件，请在上面含 `package.json` 的文件夹中打开 PowerShell，用 npm 打包。打包 1.4.3 后会生成 `release-output\dsh-solidworks-1.4.3.tgz`。请保留安装用的压缩包。
 
 ```powershell
 New-Item -ItemType Directory -Force release-output | Out-Null

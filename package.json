@@ -1,6 +1,6 @@
 {
   "name": "dsh-solidworks",
-  "version": "1.4.2",
+  "version": "1.4.3",
   "description": "SolidWorks MCP tools and skills for parametric design, batch modeling and assembly checks in DeepSeek Harness on Windows",
   "license": "MIT",
   "repository": "github:foggystar/Solidworks-MCP",

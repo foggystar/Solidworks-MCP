@@ -22,7 +22,7 @@ from functools import wraps
 from pathlib import Path
 from typing import Any
 
-from policy import Effect, canonical_digest, classify, targets
+from policy import Effect, canonical_digest, classify, supports_document_identity, targets
 
 DEFAULT_CALL_TTL_SECONDS = 15 * 60
 MAX_APPROVAL_ARGUMENT_BYTES = 64 * 1024
@@ -196,7 +196,16 @@ class ApprovalLedger:
             matches_display = False
         if not matches_display:
             raise ApprovalError(f"请求 {request_id} 的参数摘要与执行内容不一致，拒绝批准。")
-        effect, _ = classify(record["tool"], displayed_arguments)
+        # Gate signs the document identity together with the call. Classify the
+        # same inner arguments as the gate, keeping the entire signed envelope
+        # for display, digest checks and one-shot consumption.
+        tool_args = displayed_arguments
+        if (supports_document_identity(record["tool"]) and isinstance(displayed_arguments, dict)
+                and set(displayed_arguments) == {"arguments", "document_target"}):
+            tool_args = displayed_arguments["arguments"]
+            if not isinstance(tool_args, dict) or not tool_args:
+                raise ApprovalError("无效的文档操作参数，拒绝批准。")
+        effect, _ = classify(record["tool"], tool_args)
         if effect not in (Effect.WRITE, Effect.DESTRUCTIVE) or record.get("effect") != effect.value:
             raise ApprovalError(f"请求 {request_id} 的副作用等级与当前策略不一致，拒绝批准。")
         if record.get("status") != "pending":

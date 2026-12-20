@@ -15,11 +15,13 @@ from pathlib import Path
 from time import monotonic
 
 try:
+    from .output_paths import child_path, output_name
     from .sw_cancellation import OperationStopped, checkpoint
     from .sw_com import command_batch
     from .sw_connect import connect_solidworks, get_com_member, open_document
     from .sw_preflight import import_com_dependencies
 except ImportError:
+    from output_paths import child_path, output_name
     from sw_cancellation import OperationStopped, checkpoint
     from sw_com import command_batch
     from sw_connect import connect_solidworks, get_com_member, open_document
@@ -637,10 +639,9 @@ def save_review_previews(model, output_dir, basename="review", views=None, *, sw
     """
     views = views or ("isometric", "front", "top", "right")
     output_dir = _expand_path(output_dir)
-    return [
-        save_preview(model, output_dir / f"{basename}_{view}.bmp", view, sw=sw)
-        for view in views
-    ]
+    output_name(basename)
+    paths = [(view, child_path(output_dir, f"{basename}_{output_name(view)}.bmp")) for view in views]
+    return [save_preview(model, path, view, sw=sw) for view, path in paths]
 
 
 def _feature_health(feature):
@@ -1305,6 +1306,9 @@ def run_review(model, output_dir, basename="review", views=None, expected_output
         (report, report_path)
     """
     output_dir = _expand_path(output_dir)
+    output_name(basename)
+    report_file = child_path(output_dir, f"{basename}_review_report.json")
+    summary_file = child_path(output_dir, f"{basename}_review_summary.md")
     report = build_review_report(
         model,
         sw=sw,
@@ -1313,8 +1317,8 @@ def run_review(model, output_dir, basename="review", views=None, expected_output
         views=views,
         expected_outputs=expected_outputs,
     )
-    report_path = write_review_report(report, output_dir / f"{basename}_review_report.json")
-    summary_path = write_markdown_summary(report, output_dir / f"{basename}_review_summary.md")
+    report_path = write_review_report(report, report_file)
+    summary_path = write_markdown_summary(report, summary_file)
     report["summary_path"] = summary_path
     write_review_report(report, report_path)
     return report, report_path

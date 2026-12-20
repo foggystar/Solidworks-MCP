@@ -14,8 +14,10 @@ from typing import Any
 
 if __package__:
     from .core.contracts import sha256_file
+    from .output_paths import output_name, versioned_target as _versioned_target
 else:
     from core.contracts import sha256_file
+    from output_paths import output_name, versioned_target as _versioned_target
 
 
 class UnsupportedFeatureError(ValueError):
@@ -31,19 +33,6 @@ def _positive(params: dict[str, Any], key: str, default: float) -> float:
     if value <= 0:
         raise ValueError(f"{key} 必须大于 0。")
     return value
-
-
-def _versioned_target(out_dir: Path, name: str, extension: str, overwrite: bool) -> Path:
-    """@brief 默认生成新版本文件，避免覆盖旧交付物。"""
-    target = out_dir / f"{name}.{extension}"
-    if overwrite or not target.exists():
-        return target
-    version = 2
-    while True:
-        candidate = out_dir / f"{name}_v{version}.{extension}"
-        if not candidate.exists():
-            return candidate
-        version += 1
 
 
 def _document_height(document: dict[str, Any]) -> float:
@@ -143,7 +132,10 @@ def collect_evidence(shape) -> dict[str, Any]:
     BRepGProp.VolumeProperties_s(shape, props)
     bounds = Bnd_Box()
     BRepBndLib.Add_s(shape, bounds)
-    xmin, ymin, zmin, xmax, ymax, zmax = bounds.Get()
+    # OCCT 8's Get() returns a Limits object unavailable in some Python bindings.
+    low, high = bounds.CornerMin(), bounds.CornerMax()
+    xmin, ymin, zmin = low.X(), low.Y(), low.Z()
+    xmax, ymax, zmax = high.X(), high.Y(), high.Z()
     return {
         "valid": bool(BRepCheck_Analyzer(shape).IsValid()),
         "volume": float(props.Mass()),
@@ -185,7 +177,7 @@ def export_occt(
 
 
     document = json.loads(document_path.read_text(encoding="utf-8"))
-    name = str(document.get("documentId") or document_path.stem).replace(" ", "_")
+    name = output_name(document.get("documentId") or document_path.stem).replace(" ", "_")
     out_dir.mkdir(parents=True, exist_ok=True)
     shape = build_shape(document)
     evidence = collect_evidence(shape)
