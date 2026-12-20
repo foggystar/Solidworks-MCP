@@ -169,7 +169,7 @@ def needs_active_document_identity(tool_name: str) -> bool:
 
 _UNSUPPORTED_DOCUMENT_WRITES: frozenset[str] = frozenset({
     # 关闭全部文档需要绑定完整文档集合。原生子进程还需独立绑定 PID 与输入文件状态。
-    "solidworks_close_documents", "solidworks_build_round_sweeps", "solidworks_import_step_part",
+    "solidworks_build_round_sweeps", "solidworks_import_step_part",
     "solidworks_replace_component_preserving_transform", "solidworks_exclude_reviewed_bodies",
     "solidworks_document_units", "solidworks_add_component", "solidworks_review_active",
     "solidworks_pack_and_go",
@@ -205,13 +205,18 @@ def classify(tool_name: str, arguments: Any = None) -> tuple[Effect, str]:
             return Effect.UNKNOWN, "缺少计划参数"
         if tool_name == "sw_execute_plan":
             allowed = {"sketch_relations": "sw_execute_plan", "set_equations": "sw_execute_plan",
+                       "benchmark_sketch": "sw_execute_plan", "rollback_feature_tree": "sw_execute_plan",
                        "update_dimension": "solidworks_update_dimension", "pattern": "solidworks_pattern",
                        "sketch_and_extrude": "solidworks_sketch_and_extrude", "place_components": "sw_place_components"}
+            destructive = {"delete_global", "delete_equation", "unbind_dimension", "inline_global", "simplify_equations"}
+            allowed.update(dict.fromkeys(destructive, "sw_execute_plan"))
             steps = params.get("steps")
             if not isinstance(steps, list) or not steps or any(
                     not isinstance(s, dict) or not isinstance(s.get("op"), str)
                     or _EFFECTS.get(allowed.get(s["op"])) is not Effect.WRITE for s in steps):
                 return Effect.UNKNOWN, "计划中包含未授权操作"
+            if params.get("dry_run", True) is not True and any(s["op"] in destructive for s in steps):
+                return Effect.DESTRUCTIVE, "将移除或改写已列出的方程式，不自动保存或回滚。"
         if params.get("dry_run", True) is True:
             return Effect.READ, "仅验证计划及文档身份"
         return Effect.WRITE, "执行计划并重建，不自动保存或回滚。"

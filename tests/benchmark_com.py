@@ -231,9 +231,9 @@ def main():
         require(sorted(name for group in states.values() for name in group) == report["globals"], states)
         if report["equation_warnings"]:
             warning = report["equation_warnings"][0]
-            require(warning["lengths_verified"] and report["unused_globals"] is None, report)
-            if warning["flagged"] == [1, 2]:
-                require(states["enabled"] == ["壁厚"] and states["conflicting"] == ["凸出量"], states)
+            require(warning["lengths_verified"], report)
+            if warning["code"] == "SW_DISABLED_INDEX_ECHO":
+                require(set(states["enabled"]) == {"壁厚", "凸出量"} and not states["conflicting"], states)
         print("globals", report["globals"], states, report["equation_warnings"], flush=True)
         info = sketch_info(find_feature(model, "双柱截面"))
         require(all(info["relations"].get(k) == 1 for k in ("equal_length", "symmetric", "vertical")), info)

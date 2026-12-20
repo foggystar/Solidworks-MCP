@@ -1,4 +1,4 @@
-# 1.4.1 原生草图、特征命名与方程式
+# 原生草图、特征命名与方程式
 
 三项能力共用 `sw_execute_plan`。用 `sw_model_snapshot` 读取已保存零件的 `target`，按[批量计划流程](batch-modeling.md)先预检，核对名称、目标和尺寸，再提交原计划与 `plan_digest`。以下数组填入 `params.steps`。执行不会自动保存。失败后查看 `steps` 和实际特征树，部分写入不会自动回滚。
 
@@ -48,26 +48,52 @@
 
 这一版采用 [IEquationMgr.Add2](https://help.solidworks.com/2013/english/api/sldworksapi/SolidWorks.Interop.sldworks~SolidWorks.Interop.sldworks.IEquationMgr~Add2.html) 和 [Equation 索引属性](https://help.solidworks.com/2024/english/api/sldworksapi/SolidWorks.Interop.sldworks~SolidWorks.Interop.sldworks.IEquationMgr~Equation.html)。支持单配置、长度单位为毫米、未链接外部方程文件且禁用方程数为零的零件。变量名可用中文，长度变量以毫米数值赋值。线性尺寸表达式支持双引号包围的变量、变量乘数字、加减和带 `mm` 的数值项，例如 `"壁厚" * 2 + "间隙" - 0.2mm`。不接受任意函数、脚本、角度或其他尺寸作右值。
 
-SolidWorks 2024 SP3.1 实测中，逐项 [Disabled](https://help.solidworks.com/2023/English/api/sldworksapi/SolidWorks.Interop.sldworks~SolidWorks.Interop.sldworks.IEquationMgr~Disabled.html) 有时与 [GetDisabledEquationCount](https://help.solidworks.com/2022/english/api/sldworksapi/SolidWorks.Interop.sldworks~SolidWorks.Interop.sldworks.IEquationMgr~GetDisabledEquationCount.html) 冲突。若总数为零且所有受检长度能独立核对，验收保留 `SW_EQUATION_FLAGS_CONFLICT` 警告，不推断启用状态。无法核实时报告错误。建议通过实际改参和重建验证联动。
+## 1.4.5 方程状态与验收
 
-### 1.4.1 全局变量审计
+`sw_model_snapshot` 的 `report.globals` 列出方程表中读到的全部声明。`global_states` 分别列出启用、禁用、压缩、冲突和未知的变量。SolidWorks 2024 SP3.1 上，动态 COM、显式属性读取和 C# Interop 都可能把 [Disabled](https://help.solidworks.com/2023/English/api/sldworksapi/SolidWorks.Interop.sldworks~SolidWorks.Interop.sldworks.IEquationMgr~Disabled.html) 返回为首行假、后续行全真。只有逐行符合此模式、[禁用总数](https://help.solidworks.com/2022/english/api/sldworksapi/SolidWorks.Interop.sldworks~SolidWorks.Interop.sldworks.IEquationMgr~GetDisabledEquationCount.html) 为零且压缩状态可读时，才按总数和当前配置压缩状态分类。保留 `raw_disabled` 和 `SW_DISABLED_INDEX_ECHO` 警告。总数非零时，实际禁用行可能不在枚举结果中。
 
-`sw_model_snapshot` 的 `report.globals` 返回全部已声明的全局变量。需要判断启用状态时读取 `report.global_states`。例如两个变量都有声明，第二个变量与对应尺寸行被标记禁用，但总禁用数为零时，返回以下状态。
+标记冲突时，查看 `equation_review` 的 `verified` 与 `issues`。独立核验支持别名、派生变量、括号、四则运算、毫米和无单位数值，可对照原生长度、角度和数量。遇到不支持的函数会给出行号、名称、表达式及原因，其他独立分支继续核验。新建绑定仍限线性尺寸，支持 `0.5 * "键距"` 和 `"键距" * 0.5`。
+
+执行后先检查 `execution`、`rebuild` 和 `steps`。即使验收报错，**已写入的步骤也不能重放**。重新取快照，按当前现场决定后续操作。
+
+| 返回状态 | 含义 |
+| --- | --- |
+| `ok` | 请求的验收通过 |
+| `applied_with_warnings` | 已执行，仍有未完成的核验或历史问题 |
+| `failed` | 执行后发现尺寸、几何或其他验收项不符 |
+| `error` | 查看 `stage` 和步骤证据，确认是否已有部分写入 |
+
+`verification.issues` 用 `existing`、`new`、`resolved` 区分执行前后问题。指定的尺寸、实体数和体积等硬性要求始终按最终实测值判断。
+
+## 显式解绑和精简
+
+先用 `sw_model_snapshot`，在 `params.fields` 中加入 `"equation_dependencies"` 和 `"volume_mm3"`。查看 `report.equation_dependencies.rows` 中的 `dependencies`、`used_by` 和 `reference_count`。这些引用只覆盖本地方程表。另行核对工程图和其他文档，获得重构授权后再执行。
+
+下面的 `params.steps` 保留当前尺寸数值并删除已无引用的变量。用快照的 `target` 和 `dry_run=true` 预检，核对原表达式和保留值，再传相同目标、原步骤、`plan_digest` 和 `dry_run=false`。
 
 ```json
-{
-  "globals": ["凸出量", "壁厚"],
-  "global_states": {
-    "enabled": ["壁厚"],
-    "disabled": [],
-    "conflicting": ["凸出量"],
-    "unknown": []
-  },
-  "unused_globals": null
-}
+[
+  {
+    "op": "simplify_equations",
+    "actions": [
+      {"op": "unbind_dimension", "name": "D3@USB_C_插头包络"},
+      {"op": "delete_global", "name": "USB_C窗口宽"}
+    ]
+  }
+]
 ```
 
-`enabled` 为启用，`disabled` 为禁用，`conflicting` 为逐项标记与总数冲突，`unknown` 为无法读取逐项标记。存在冲突或标记不可读时，`unused_globals` 为 `null`。警告中的 `flagged` 是从零开始的方程表行号，包含尺寸行。即使 `lengths_verified=true`，冲突变量仍保留原分类。对非零禁用总数的矛盾、标记缺失和无法核验的长度，验收仍报告错误。
+- `unbind_dimension` 和 `delete_equation` 仅解除指定尺寸的方程，重建后核对其驱动状态与数值。`delete_global` 只删除已无引用的变量。
+- `inline_global` 要求全表仅引用一次。先把原表达式加括号写入引用方并回读，成功后才删除变量。
+- 每个动作可单独作为唯一计划步骤，也可用 `simplify_equations` 按顺序明确列出最多 256 个动作。仅支持已保存的单配置毫米零件。设计表、外部引用、禁用或压缩行、注释行和无法独立核验的表达式会阻止精简。
+- 工具比较方程表、草图约束状态、实体数和体积。默认优先使用能回显等级的 `native_3`，否则使用 `maximum`。没有自动保存或事务回滚，先在副本验证。
+
+## 草图计时和回滚栏
+
+以下每项各自作为零件计划的唯一步骤，均需先预检。
+
+- `{"op":"benchmark_sketch","sketch_name":"定位柱截面","repeats":3}` 实际进入并退出草图 1 至 20 次，返回 `samples_ms`、`median_ms` 和保存标记。可能使文档变脏，建议在副本上比较同一草图。
+- `{"op":"rollback_feature_tree","position":"before","feature_name":"定位柱"}` 将回滚栏移到该特征之前，也可用 `after`。用新快照和 `{"op":"rollback_feature_tree","position":"end"}` 返回树末端。移动回滚栏不会撤销此前的写入。
 
 ## 创建或补充草图关系
 

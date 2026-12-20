@@ -217,6 +217,11 @@ class ToolGate:
 
         identity = None
         approval_arguments: dict[str, Any] = arguments
+        if name == "solidworks_close_documents" and (document_target is not None or
+                self.approval_mode not in _EXTERNAL_APPROVAL_MODES):
+            params = arguments.get("params", {})
+            if not isinstance(params, dict) or params.get("close_all", False) is not False:
+                raise ToolError("单个 document_target 不能授权关闭全部文档。请逐份指定目标。")
         if document_target is not None and policy.needs_active_document_identity(name) and not policy.supports_document_identity(name):
             raise ToolError(f"{name} 暂不支持 document_target 校验，无法使用此目标参数。")
         if (policy.supports_document_identity(name)

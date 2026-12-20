@@ -5,13 +5,13 @@ from typing import Literal
 
 from pydantic import Field, StrictBool, field_validator, model_validator
 
-from .sw_cancellation import checkpoint
+from .sw_cancellation import OperationStopped, checkpoint
 from .sw_poses import Strict
 
 
 _VARIABLE = r"[^\W\d]\w{0,79}"
 _NUMBER = r"(?:\d+(?:\.\d+)?|\.\d+)"
-_TERM = re.compile(rf'\s*([+-]?)\s*(?:"({_VARIABLE})"(?:\s*\*\s*({_NUMBER}))?|({_NUMBER})\s*mm)')
+_TERM = re.compile(rf'\s*([+-]?)\s*(?:"({_VARIABLE})"(?:\s*\*\s*({_NUMBER}))?|({_NUMBER})\s*mm|({_NUMBER})\s*\*\s*"({_VARIABLE})")')
 _DEPTH = re.compile(r"\$([A-Za-z][A-Za-z0-9_]{0,63})\.depth")
 _DIM = re.compile(r'[^"@=$\r\n]+@[^"@=$\r\n]+')
 
@@ -24,7 +24,8 @@ def terms(expression):
         match = _TERM.match(expression, pos)
         if not match or (pos and not match[1]):
             raise ValueError('Expected for example "wall" * 2 + "gap" + 0.5mm')
-        sign, name, scale, literal = match.groups()
+        sign, name, scale, literal, left, right = match.groups()
+        name, scale = name or right, scale or left
         value = float(scale or literal or "1") * (-1 if sign == "-" else 1)
         if not math.isfinite(value) or value == 0:
             raise ValueError("Use finite non-zero equation terms")
@@ -103,38 +104,110 @@ def _rows(mgr):
     return rows
 
 
-def _globals(rows, mgr):
+def _forecast(rows, mgr, changes):
     from .sw_connect import get_com_member as read
+    from .sw_formula import dependencies, solve
 
+    before, _ = solve(rows)
+    projected = dict(rows)
+    consumers = {}
+    for key, row in rows.items():
+        for ref in dependencies(row["expression"]):
+            consumers.setdefault(ref.casefold(), set()).add(key)
+    changed = set()
+    for c in changes:
+        key = c["name"].casefold()
+        changed.add(key)
+        projected[key] = dict(name=c["name"], variable=True, expression=c["rhs"])
+    affected = set(changed)
+    pending = list(changed)
+    while pending:
+        for key in consumers.get(pending.pop(), ()):
+            if key not in affected:
+                pending.append(key)
+                affected.add(key)
+    predicted, _ = solve(projected)
     values = {}
-    for row in rows.values():
-        if row["variable"] and re.fullmatch(rf"-?{_NUMBER}\s*mm", row["expression"]):
-            actual = float(read(mgr, "Value", row["index"]))
-            expected = float(row["expression"][:-2].strip())
-            if not math.isclose(actual, expected, abs_tol=1e-6):
-                raise ValueError(f"Unresolved global variable: {row['name']}")
-            values[row["name"]] = actual
-    return values
+    for key, (expected, unit) in predicted.items():
+        if not projected[key]["variable"] or unit != "mm":
+            continue
+        if key in rows:
+            actual = float(read(mgr, "Value", rows[key]["index"]))
+            if key not in before or before[key][1] != "mm" or not math.isclose(actual, before[key][0], abs_tol=1e-6):
+                raise ValueError(f"Unresolved length variable: {rows[key]['name']}")
+        values[projected[key]["name"]] = expected
+    return values, predicted, affected - changed
+
+
+def dimension_value(model, name, unit, manager):
+    """Use the native dimension type to interpret bare angle and count bindings."""
+    from .sw_connect import get_com_member as read
+    dim = read(model, "Parameter", name)
+    if dim is None or "@".join(read(dim, "FullName").split("@")[:2]) != name:
+        raise ValueError("missing or ambiguous dimension")
+    kind = read(dim, "GetType")
+    value = float(read(dim, "SystemValue"))
+    if kind == 0 and unit == "mm":
+        return value * 1000
+    if kind == 2 and not unit:
+        return value
+    if kind == 1:
+        angle = read(manager, "AngularEquationUnits")
+        if angle == 1 and unit in ("", "deg"):
+            return math.degrees(value)
+        if angle == 2 and unit in ("", "rad"):
+            return value
+    raise ValueError("unsupported dimension type or units")
+
+
+def review(model, rows=None):
+    """Compare independently solved globals and linear dimensions to native results."""
+    from .sw_connect import get_com_member as read
+    from .sw_formula import solve
+    mgr = read(model, "GetEquationMgr")
+    if rows is None:
+        rows = _rows(mgr)
+    values, unsupported = solve(rows)
+    issues, verified = [], []
+    mm = read(model, "GetUserPreferenceIntegerValue", 47) == 0
+    for key, row in rows.items():
+        checkpoint()
+        reason = unsupported.get(key)
+        issue = dict(index=row["index"], name=row["name"], expression=row["expression"],
+                     native_state="unavailable", independent_verification="unsupported")
+        try:
+            solved = float(read(mgr, "Value", row["index"]))
+            if not math.isfinite(solved):
+                raise ValueError("non-finite native value")
+            issue.update(native_state="value_read", native_value=solved)
+            if reason is None:
+                expected, unit = values[key]
+                if (unit == "mm" and not mm) or (row["variable"] and unit not in ("", "mm")):
+                    raise ValueError("unsupported document or angle units")
+                actual = solved if row["variable"] else dimension_value(model, row["name"], unit, mgr)
+                if all(math.isclose(v, expected, abs_tol=1e-6) for v in (actual, solved)):
+                    verified.append(row["name"])
+                    continue
+                issue.update(independent_verification="mismatch", expected=expected, actual=actual)
+                reason = "Equation and native value disagree"
+        except OperationStopped:
+            raise
+        except Exception as exc:
+            reason = str(exc)[:180]
+        code = ("SW_EQUATION_MISMATCH" if issue["independent_verification"] == "mismatch" else
+                "UNSUPPORTED_GLOBAL_EXPRESSION" if row["variable"] else "UNVERIFIED_DIMENSION")
+        issues.append(dict(issue, code=code, reason=reason))
+    failed = any(i["independent_verification"] == "mismatch" for i in issues)
+    return dict(status="failed" if failed else "incomplete" if issues else "passed",
+                verified_count=len(verified), verified=verified, issues=issues)
 
 
 def confirm_lengths(model):
-    """Independent read-only evidence where SW reports contradictory Disabled flags."""
-    from .sw_connect import get_com_member as read
-
-    mgr = _manager(model)
-    rows = _rows(mgr)
-    values = _globals(rows, mgr)
-    for row in rows.values():
-        checkpoint()
-        if row["variable"]:
-            if row["name"] not in values:
-                raise ValueError("Cannot independently check this global")
-            continue
-        expected = _value(row["expression"], values)
-        actual = _length(model, row["name"])
-        solved = float(read(mgr, "Value", row["index"]))
-        if not all(math.isclose(v, expected, abs_tol=1e-6) for v in (actual, solved)):
-            raise ValueError(f"Equation and dimension disagree: {row['name']}")
+    result = review(model)
+    if result["issues"]:
+        issue = result["issues"][0]
+        raise ValueError(f"{issue['reason']}: {issue['name']} (row {issue['index']})")
+    return result
 
 
 def _value(expression, values):
@@ -174,12 +247,12 @@ def prepare(model, step, extrusions, updated):
 
     mgr = _manager(model)
     rows = _rows(mgr)
-    values, changes = _globals(rows, mgr), []
+    changes = []
     for var in step.variables:
         before = _check_item(rows, var.name, var.replace, True)
-        values[var.name] = var.value_mm
         literal = f"{var.value_mm:.12f}".rstrip("0").rstrip(".")
         changes.append(dict(name=var.name, rhs=literal + "mm", before=before, expected_mm=var.value_mm, variable=True))
+    values, predicted, affected = _forecast(rows, mgr, changes)
     for item in step.bindings:
         name = item.dimension
         match = _DEPTH.fullmatch(name)
@@ -192,17 +265,17 @@ def prepare(model, step, extrusions, updated):
                             before_mm=None if match else _length(model, name, require_free=not item.replace),
                             expected_mm=_value(item.expression, values)))
     # An edit to a variable must also move each known dependent dimension.
-    changed = {v.name for v in step.variables if v.replace}
     bound = {item.dimension.casefold() for item in step.bindings}
     dependents = []
     for key, row in rows.items():
-        if key in bound or row["variable"] or not changed.intersection(re.findall(r'"([^"]+)"', row["expression"])):
+        if key in bound or key not in affected:
             continue
         name = row["name"]
-        if not _DIM.fullmatch(name):
+        expected, unit = predicted.get(key, (None, None))
+        if unit != "mm" or (not row["variable"] and (not _DIM.fullmatch(name) or not 0 < expected <= 1e6)):
             raise ValueError(f"Unsupported dependent target: {name}")
-        dependents.append(dict(name=name, rhs=row["expression"], variable=False, before=row,
-                               before_mm=_length(model, name), expected_mm=_value(row["expression"], values)))
+        dependents.append(dict(name=name, rhs=row["expression"], variable=row["variable"], before=row,
+                               before_mm=None if row["variable"] else _length(model, name), expected_mm=expected))
     if any(key.casefold() in rows for key in updated):
         raise ValueError("Do not update an equation-driven dimension directly")
     return dict(changes=changes, dependents=dependents, row_count=read(mgr, "GetCount"))

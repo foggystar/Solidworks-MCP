@@ -703,7 +703,7 @@ def new_document(sw, doc_type="part", template_path=None, *, max_documents=None)
     return model
 
 
-def open_document(sw, file_path, read_only=False, silent=False, raise_on_error=False):
+def open_document(sw, file_path, read_only=False, silent=False, raise_on_error=False, *, diagnostics=None):
     """
     打开已有文档。
 
@@ -732,6 +732,8 @@ def open_document(sw, file_path, read_only=False, silent=False, raise_on_error=F
     except Exception:
         existing_model = None
     if existing_model is not None:
+        if diagnostics is not None:
+            diagnostics.update(reused=True, warnings=None, errors=None)
         print(f"已复用打开文档: {file_path}")
         return existing_model
 
@@ -800,6 +802,10 @@ def open_document(sw, file_path, read_only=False, silent=False, raise_on_error=F
             if len(values) > 2 and values[2] is not None:
                 warnings.value = int(values[2])
     if model:
+        if diagnostics is not None:
+            diagnostics.update(reused=False, errors=errors.value, warnings=warnings.value,
+                               warning_labels=classify_sw_file_load_warnings(warnings.value),
+                               needs_regen=bool(warnings.value & 32))
         print(f"已打开: {file_path}")
     else:
         message = f"打开失败, 错误码: {errors.value} ({classify_sw_file_load_errors(errors.value)}), 警告码: {warnings.value} ({classify_sw_file_load_warnings(warnings.value)})"

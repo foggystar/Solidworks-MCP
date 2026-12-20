@@ -2,6 +2,8 @@
 
 让 Codex 在你已打开的 SolidWorks 窗口里查看模型、演示建模步骤、修改零件和检查装配。
 
+1.4.5 将写入、重建和验收分开报告，支持[派生方程核验、批量解绑与精简、草图计时和回滚栏](docs/native-plan.md)。[文档目标与测量精度](docs/mcp.md#保存和关闭文档)说明怎样锁定单个文件和复测体积。
+
 1.4.4 更新了[参数化建模 Skill](docs/skills/solidworks-parametric-modeling/SKILL.md)，说明何时使用全局变量、如何安排圆角与倒角，以及怎样核验装配配合和改参后的组件位置。已安装插件的用户可直接查看[更新命令](#更新-codex-插件)。
 
 1.4.2 新增[快速建模 Skill](docs/skills/solidworks-fast-modeling/SKILL.md)。将连续改参、草图拉伸、阵列或装配定位合成一批操作，先预检，再按授权执行并核对结果。[原生建模示例](docs/native-plan.md)介绍全局变量、尺寸方程、草图关系和特征树命名。

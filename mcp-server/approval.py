@@ -203,7 +203,8 @@ class ApprovalLedger:
         if (supports_document_identity(record["tool"]) and isinstance(displayed_arguments, dict)
                 and set(displayed_arguments) == {"arguments", "document_target"}):
             tool_args = displayed_arguments["arguments"]
-            if not isinstance(tool_args, dict) or not tool_args:
+            if not isinstance(tool_args, dict) or (
+                    not tool_args and record["tool"] not in ("solidworks_save_document", "solidworks_close_documents")):
                 raise ApprovalError("无效的文档操作参数，拒绝批准。")
         effect, _ = classify(record["tool"], tool_args)
         if effect not in (Effect.WRITE, Effect.DESTRUCTIVE) or record.get("effect") != effect.value:

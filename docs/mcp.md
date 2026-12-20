@@ -14,6 +14,28 @@ SolidWorks 是 Windows 桌面 COM 应用，不适合远程多客户端并发；�
 - 只有在用户授权保存时才传 `save_changes=true`。工具会先检查目标路径和可写状态，逐份保存有修改的文件，核对保存结果和保存标记。保存失败时停止关闭，已保存的文件不会回滚。
 - `close_all=true` 作用于绑定实例中的全部文档，包括已加载的引用文档。保存过程中若打开的文档集合发生变化，重新检查现场后再决定如何处理。多文档操作结束后核对 `saved_paths` 和返回状态。
 
+通过工具网关调用单文档保存、关闭、配置切换或特征删除时，可在 `arguments` 同级传 `document_target`。例如关闭已保存的活动零件时使用以下参数，替换为当前实例和文件的实际值。
+
+```json
+{
+  "name": "solidworks_close_documents",
+  "arguments": {"params": {"save_changes": false}},
+  "document_target": {"process_id": 30400, "path": "D:\\Work\\Demo.SLDPRT"}
+}
+```
+
+单目标授权不能用于 `close_all=true`。服务端逐次审批模式下请逐份关闭。方程编辑和回滚栏操作使用 `sw_execute_plan`，计划内仍需快照的完整 `target`。打开文档时检查 `load`，其中 `warnings` 含位 32 时 `needs_regen=true`，表示需重建。复用已打开文档时没有新的加载警告码。打开操作不会为消除警告而自动保存。
+
+## 测量精度和外部 C# 实例复用
+
+`solidworks_mass_properties` 用 `params.accuracy`，`sw_model_snapshot` 用 `params.mass_accuracy`，`sw_project_audit` 用 `mass_accuracy`，计划和验收用 `checks.mass_accuracy`。比较体积时保持精度、配置和重建状态一致。
+
+- `default` 沿用原有质量属性接口。
+- `maximum` 使用 [GetMassProperties2](https://help.solidworks.com/2024/English/api/sldworksapi/SolidWorks.Interop.sldworks~SolidWorks.Interop.sldworks.IModelDocExtension~GetMassProperties2.html) 文档中的最高精度 2。
+- `native_3` 是在 2024 SP3.1 上验证的额外等级。要求原生结果明确回显 3，其他版本可能不支持。显式请求该等级时不会静默降级。体积一致仍需结合设计要求验证几何形状。
+
+外部 .NET Framework 工程可编入 [sw_native_wire.cs](../scripts/sw_native_wire.cs)，引用 SolidWorks 的 sldworks、swconst 两个 Interop 程序集及 System.Web.Extensions，并调用 `NativeWireTools.AttachExisting(processId, createdFiletime, year)`。传入绑定信息中的 PID、创建时间 FILETIME 十进制字符串和实际年份。默认只查 ROT 和活动对象。只有在允许 COM 激活时才传第四个参数 `true`，这可能触发 SolidWorks 启动。回退要求唯一匹配的进程，激活后再查进程列表、PID 和版本，异常时拒绝交付实例。外部程序仍需核对文档路径并避开 MCP 正在执行的操作。
+
 ## 在插件外启动服务
 
 使用 Codex 插件时，客户端会自动启动服务。如需在其他 MCP 客户端配置 stdio，请把工作目录设为仓库根目录，使用与 [插件配置](../.mcp.json) 相同的命令。

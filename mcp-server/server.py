@@ -799,6 +799,7 @@ class SolidWorksEdgeInspectionInput(BaseInput):
 class SolidWorksMassPropertiesInput(BaseInput):
     """Input for reading mass properties of the active document."""
 
+    accuracy: Literal["default", "maximum", "native_3"] = "default"
     density_kg_m3: Optional[float] = Field(
         default=None, gt=0.0, le=30000.0,
         description="Override material density. Omit to use the material assigned in the document.",
@@ -2928,7 +2929,7 @@ def solidworks_mass_properties(params: SolidWorksMassPropertiesInput = SolidWork
     """
 
     def op(sw, model):
-        result = collect_mass_properties(model, density_kg_m3=params.density_kg_m3)
+        result = collect_mass_properties(model, density_kg_m3=params.density_kg_m3, accuracy=params.accuracy)
         result["status"] = "warn" if result.get("errors") else "ok"
         result["document"] = _model_summary(model)
         if not result.get("material_assigned"):
@@ -3152,14 +3153,17 @@ def solidworks_open_document(params: SolidWorksOpenDocumentInput) -> str:
 
     def op():
         sw, _ = connect_solidworks(wait_seconds=1)
+        diagnostics = {}
         model = open_document(
             sw,
             params.path,
             read_only=params.read_only,
             silent=params.silent,
             raise_on_error=True,
+            diagnostics=diagnostics,
         )
-        return {"status": "ok", "document": _model_summary(model)}
+        return {"status": "ok", "document": _model_summary(model), "load": diagnostics,
+                "needs_rebuild": get_com_member(model.Extension, "NeedsRebuild2", default=None)}
 
     return _run_locked(op, params.response_format)
 
@@ -3271,6 +3275,8 @@ def solidworks_close_documents(params: SolidWorksCloseDocumentsInput = SolidWork
     def op():
         from scripts.sw_live_preview import _same_document
 
+        if params.close_all and has_bound_document():
+            raise ValueError("A single document_target cannot authorize close_all")
         sw, model = _active_model_required()
         docs = list(get_com_member(sw, "GetDocuments") or ()) if params.close_all else [model]
         if not any(doc is model or _same_document(doc, model) for doc in docs):
@@ -4235,7 +4241,9 @@ class PatternStep(SolidWorksPatternInput):
 
 
 class PlanInput(batch.Batch):
-    steps: list[Annotated[ExtrudeStep | PatternStep | sw_profile.RelationStep | sw_equations.EquationStep | batch.DimensionStep | batch.PlaceStep,
+    steps: list[Annotated[ExtrudeStep | PatternStep | sw_profile.RelationStep | sw_equations.EquationStep |
+                          batch.sw_equation_edit.Action | batch.sw_equation_edit.Simplify |
+                          batch.sw_plan_tools.Benchmark | batch.sw_plan_tools.Rollback | batch.DimensionStep | batch.PlaceStep,
                           Field(discriminator="op")]] = Field(min_length=1, max_length=128)
 
 
@@ -4249,7 +4257,7 @@ async def _plan(params):
 
 @mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
 def sw_model_snapshot(params: batch.Snapshot) -> str:
-    """读取活动文档、配置、版本戳、特征、草图、尺寸、质量和包围盒。globals 列出全部全局变量，global_states 区分启用、禁用、冲突和未知。返回批处理所需 target。"""
+    """读取活动文档、配置、版本戳、特征、草图、尺寸、质量和包围盒。globals 列出全局变量，global_states 区分启用、禁用、压缩、冲突和未知。fields 可选 equation_dependencies 查看方程依赖和引用次数。返回批处理所需 target。"""
     return _run_locked(lambda: batch.snapshot(params), ResponseFormat.JSON)
 
 
@@ -4265,9 +4273,9 @@ async def sw_place_components(params: batch.PlacementBatch) -> str:
     return await _plan(params)
 
 
-@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False})
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True, "openWorldHint": False})
 async def sw_execute_plan(params: PlanInput) -> str:
-    """批量建模计划。草图拉伸与特征命名、草图几何关系 sketch_relations、全局变量与方程式 set_equations、改尺寸、阵列或装配定位。先 dry_run 再提交 plan_digest，不保存。"""
+    """批量建模计划。草图拉伸与特征命名、草图几何关系 sketch_relations、全局变量与方程式 set_equations、改尺寸、阵列或装配定位。单独计划可精简方程 simplify_equations、解绑尺寸 unbind_dimension、删除变量 delete_global、内联 inline_global、草图计时 benchmark_sketch、回滚栏 rollback_feature_tree。先 dry_run 再提交 plan_digest，不保存。已执行的步骤禁止重放。"""
     return await _plan(params)
 
 

@@ -132,7 +132,7 @@ def native_file(sw, path, visible):
         sw.CloseDoc(title)
 
 
-def snapshot(model, detail=False, fields=(), dimension_limit=200, full=False):
+def snapshot(model, detail=False, fields=(), dimension_limit=200, full=False, mass_accuracy="default"):
     """One feature traversal for both project/active reads and file comparison."""
     fields = set(fields)
     if read(model, "GetType") == 3:
@@ -179,6 +179,9 @@ def snapshot(model, detail=False, fields=(), dimension_limit=200, full=False):
     if fields:
         from ..sw_measure import collect_bounding_box, collect_mass_properties
         extra = dict(update_stamp=stamp, unavailable_fields=[])
+        if "equation_dependencies" in fields:
+            from ..sw_formula import inventory
+            extra["equation_dependencies"] = inventory(report["equations"])
         if "feature_health" in fields:
             extra["feature_health"] = report["features"] if full else report["feature_issues"]
         if "sketch_state" in fields:
@@ -194,7 +197,8 @@ def snapshot(model, detail=False, fields=(), dimension_limit=200, full=False):
                 extra["unavailable_fields"].append("bounds_mm")
         metrics = fields & {"mass_g", "volume_mm3"}
         if metrics:
-            mass = collect_mass_properties(model)
+            mass = collect_mass_properties(model, accuracy=mass_accuracy)
+            extra["mass_accuracy"] = mass_accuracy
             for key in sorted(metrics):
                 extra[key] = mass[key]
                 if mass[key] is None:
@@ -238,6 +242,7 @@ def summary(report):
                 globals=report["globals"], global_states=report.get("global_states", {}),
                 unused_globals=report.get("unused_globals"), errors=report["errors"],
                 equation_warnings=report.get("equation_warnings", []),
+                equation_review=report.get("equation_review"),
                 component_count=len(report.get("components", [])), **report.get("requested", {}))
 
 
@@ -295,6 +300,7 @@ def run_files(sw, action, visible, deadline, **options):
                 with native_reads(sw):
                     report = snapshot(doc, detail=action == "compare_models",
                                       fields=options.get("fields") or (),
+                                      mass_accuracy=options.get("mass_accuracy", "default"),
                                       dimension_limit=options.get("dimension_limit", 200),
                                       full=options.get("detail") == "full")
                 sources.append(source)

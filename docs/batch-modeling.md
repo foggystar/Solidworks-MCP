@@ -9,7 +9,7 @@
 1. 在新会话查询 `sw_operation_mode`，用 `sw_windows` 和 `sw_see` 核对现场。更新后可用 `solidworks_health_check` 的 `checks.plugin_version` 核对当前服务版本。需要诊断时传 `probe_channels=true` 和现有 PID。保持 `start_solidworks=false`，三个被动探针都不通过 ProgID 创建实例。主探针查询标准活动对象，视觉探针在子进程中查 PID 和版本活动对象，原生探针实际加载 C# 桥并核对 PID。
 2. `sw_model_snapshot` 一次取回指定证据和 `target`。未落盘文件只返回报告。写入需要本机已保存的活动零件或装配、正确的配置与更新戳、空选择集，并退出草图和关联编辑。准备好计划后再发给服务。
 3. 用 `sw_execute_plan` 或 `sw_place_components` 预检。默认 `dry_run=true`，`ready` 仅说明前置条件通过。核对目标、修改范围、位姿和各步骤。按用户授权原样提交计划，仅改 `dry_run=false` 并附上 `plan_digest`。摘要绑定计划和预检证据，审批仍由原网关执行。严格模式按 `sw_describe_tool` 的要求在 `sw_call_tool` 外层另传 `document_target`，其中仅含相同的 `process_id` 和 `path`。
-4. 区分工具执行错误和不符合设计要求。执行异常为 `isError=true`，已完成检查但超差为 `status=failed`。遇到超时、部分完成或 `uncertain`，先看现场和更新后的快照，检查是否留在草图状态。不要自动重试整批。保存、删除、更改配合或解除固定均不在计划白名单里。
+4. 按[写入和验收状态](native-plan.md)分别检查 `execution`、`rebuild` 和 `verification`。`applied_with_warnings` 表示已执行且仍有核验项待确认，超差会返回 `failed`。遇到超时、部分完成或 `uncertain`，先看现场和更新后的快照，检查是否留在草图状态。不要自动重试整批。方程解绑和删除需单独预检，计划不支持保存、删除特征、更改配合或解除固定。
 5. 独立复查用 `sw_verify_geometry`，传最新的 `target` 和 `checks`。验收不强制重建。若配置或文档已变，重新取快照。
 
 被动探针的 `unavailable` 表示通过常规入口未找到目标。用 [solidworks_connect 选择实例](mcp.md#选择-solidworks-实例)后，三条通道均可复用该会话的连接。再次探测时核对 `checks.channels.source=session`。干涉和装配计划指定的 PID 必须与会话一致。

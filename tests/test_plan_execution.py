@@ -62,11 +62,55 @@ class PlanTests(unittest.TestCase):
         self.model.EditRebuild3.assert_called_once()
         self.attach.assert_called_once_with(10)
 
+    def test_applied_is_not_a_retry_when_independent_check_is_incomplete(self):
+        self.inspect.return_value["equation_review"] = {"status": "incomplete", "issues": [{"index": 3}]}
+        result = self.execute()
+        self.assertEqual(result["status"], "applied_with_warnings")
+        self.assertEqual(result["execution"]["status"], "success")
+        self.assertEqual(result["rebuild"]["status"], "success")
+        self.assertFalse(result["retryable"])
+        self.assertFalse(result["verification"]["passed"])
+
+    def test_existing_and_new_issues_are_separate(self):
+        old = {"name": "old", "error_code": 1}
+        new = {"name": "new", "error_code": 2}
+        self.inspect.return_value["feature_issues"] = [old]
+        self.model.EditRebuild3.side_effect = lambda: self.inspect.return_value.update(feature_issues=[old,new]) or True
+        result = self.execute()
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["verification"]["issues"]["new"], [new])
+        self.assertEqual(result["execution"]["status"], "success")
+        self.assertFalse(result["retryable"])
+
     def test_check_after_rebuild_overrides_setter_success(self):
         self.model.EditRebuild3.side_effect = lambda: setattr(self.parameters["D1@A"], "SystemValue", .1) or True
         result = self.execute()
         self.assertEqual(result["status"], "failed")
         self.assertFalse(result["verification"]["dimensions"][0]["passed"])
+
+    def test_rejected_rebuild_does_not_erase_completed_writes(self):
+        self.model.EditRebuild3.return_value = False
+        result = self.execute()
+        self.assertEqual(result["stage"], "rebuild")
+        self.assertEqual(result["execution"], {"status": "success", "model_changed": True})
+        self.assertEqual(result["rebuild"]["status"], "failed")
+        self.assertTrue(result["steps"][-1]["write_completed"])
+        self.assertFalse(result["retryable"])
+
+    def test_pending_rebuild_after_edit_forces_once(self):
+        self.model.Extension = NS(NeedsRebuild2=1)
+        self.model.ForceRebuild3 = Mock(return_value=True)
+        result = self.execute()
+        self.assertEqual(result["rebuild"]["method"], "ForceRebuild3")
+        self.model.ForceRebuild3.assert_called_once_with(False)
+
+    def test_old_unrelated_feature_warning_does_not_invite_replay(self):
+        prior = {"name": "OldBoss", "error_code": 11}
+        self.inspect.return_value["feature_issues"] = [prior]
+        result = self.execute()
+        self.assertEqual(result["status"], "applied_with_warnings")
+        self.assertEqual(result["verification"]["issues"]["existing"], [prior])
+        self.assertFalse(result["retryable"])
 
     def test_modified_plan_or_state_never_runs(self):
         digest = self.run_plan()["plan_digest"]

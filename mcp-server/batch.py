@@ -8,7 +8,7 @@ from document_identity import DocumentIdentity, has_bound_document, verify_bound
 from policy import canonical_digest
 from scripts.sw_poses import Interface, Name, Placement, Strict
 from scripts.sw_cancellation import OperationStopped, checkpoint
-from scripts import sw_equations, sw_profile
+from scripts import sw_equations, sw_profile, sw_equation_edit, sw_plan_tools
 from scripts.sw_com import CommandRestoreError, command_batch
 
 
@@ -21,8 +21,9 @@ class Target(Strict):
 
 class Snapshot(Strict):
     process_id: int = Field(gt=0, strict=True)
+    mass_accuracy: Literal["default", "maximum", "native_3"] = "default"
     fields: list[Literal["feature_health", "sketch_state", "bounds_mm", "dimensions", "mass_g",
-                         "volume_mm3"]] = Field(default_factory=lambda: ["feature_health", "sketch_state"])
+                         "volume_mm3", "equation_dependencies"]] = Field(default_factory=lambda: ["feature_health", "sketch_state"])
     dimension_limit: int = Field(default=200, ge=1, le=2000)
     detail: Literal["full", "issues_only"] = "issues_only"
 
@@ -34,6 +35,7 @@ class DimensionCheck(Strict):
 
 
 class Checks(Strict):
+    mass_accuracy: Literal["default", "maximum", "native_3"] = "default"
     dimensions: list[DimensionCheck] = Field(default_factory=list, max_length=256)
     interfaces: list[Interface] = Field(default_factory=list, max_length=64)
     interference: bool = False
@@ -142,7 +144,7 @@ def snapshot(params):
     sw, model = connect(params.process_id)
     path = read(model, "GetPathName")
     with native_reads(sw):
-        report = collect(model, fields=params.fields or ["feature_health"],
+        report = collect(model, fields=params.fields or ["feature_health"], mass_accuracy=params.mass_accuracy,
                          dimension_limit=params.dimension_limit, full=params.detail == "full")
     check_active(sw, model)
     target = dict(path=path, process_id=params.process_id, configuration=report["configuration"],
@@ -159,7 +161,13 @@ def linear(model, name):
     return float(read(dim, "SystemValue")) * 1000
 
 
-def verify(model, checks, requested=None, geometry_scope=None, *, sw=None):
+def _issues(report):
+    return [*report["feature_issues"], *({"read_error": e} for e in report["errors"]),
+            *({"sketch": s["name"], "state": s["state"]} for s in report["sketches"] if s["state"] != "fully"),
+            *report.get("equation_review", {}).get("issues", [])]
+
+
+def verify(model, checks, requested=None, geometry_scope=None, *, sw=None, baseline=None):
     from scripts.sw_connect import get_com_member as read
     from scripts.sw_inspection import inspect_model
     from scripts.sw_measure import collect_mass_properties
@@ -169,14 +177,27 @@ def verify(model, checks, requested=None, geometry_scope=None, *, sw=None):
     sketches = [s for s in report["sketches"] if s["state"] != "fully"]
     result = dict(feature_issues=report["feature_issues"], sketch_flags=sketches,
                   needs_rebuild=report["needs_rebuild"], errors=report["errors"], dimensions=[])
-    passed = (bool(report["feature_count"]) and report["needs_rebuild"] == 0 and not report["errors"]
-              and not report["feature_issues"] and not (checks.fully_defined and sketches))
+    current = _issues(report)
+    prior = baseline or []
+    result["issues"] = dict(new=[i for i in current if i not in prior],
+                            existing=[i for i in current if i in prior],
+                            resolved=[i for i in prior if i not in current])
+    equations = report.get("equation_review", {"status": "not_requested"})
+    result.update(equation_review=equations, equations=equations["status"],
+                  feature_health="failed" if report["feature_issues"] else "passed",
+                  sketch_constraints="flagged" if sketches else "passed")
+    passed = (bool(report["feature_count"]) and report["needs_rebuild"] == 0
+              and not any(i not in prior for i in report["feature_issues"])
+              and not (checks.fully_defined and sketches)
+              and equations["status"] != "failed")
     for d in [*(requested or []), *checks.dimensions]:
         checkpoint()
         actual = linear(model, d.name)
         ok = abs(actual-d.value_mm) <= d.tolerance_mm
         result["dimensions"].append(dict(**d.model_dump(), actual_mm=actual, passed=ok))
         passed &= ok
+    result["requested_dimensions"] = ("passed" if all(d["passed"] for d in result["dimensions"])
+                                      else "failed") if result["dimensions"] else "not_requested"
     if report.get("equation_warnings"):
         result.update(equation_warnings=report["equation_warnings"], globals=report["globals"],
                       global_states=report["global_states"])
@@ -185,7 +206,8 @@ def verify(model, checks, requested=None, geometry_scope=None, *, sw=None):
         result["body_count"] = actual
         passed &= actual == checks.body_count
     if checks.volume_mm3 is not None:
-        actual = collect_mass_properties(model)["volume_mm3"]
+        actual = collect_mass_properties(model, accuracy=checks.mass_accuracy)["volume_mm3"]
+        result["mass_accuracy"] = checks.mass_accuracy
         result["volume_mm3"] = actual
         passed &= actual is not None and abs(actual-checks.volume_mm3) <= checks.volume_tolerance_mm3
     if read(model, "GetType") == 2:
@@ -194,7 +216,9 @@ def verify(model, checks, requested=None, geometry_scope=None, *, sw=None):
     if checks.interfaces or checks.interference:
         result["assembly"] = verify_assembly(model, checks, geometry_scope, sw=sw)
         passed &= result["assembly"]["passed"]
-    return dict(result, passed=passed)
+    incomplete = bool(report["errors"] or report["feature_issues"] or equations["status"] == "incomplete")
+    status = "failed" if not passed else "incomplete" if incomplete else "passed"
+    return dict(result, status=status, passed=status == "passed")
 
 
 def prepare(sw, model, params):
@@ -230,6 +254,15 @@ def prepare(sw, model, params):
             continue
         if kind != 1:
             raise ValueError("Feature and dimension operations require a part")
+        if isinstance(step, (sw_equation_edit.Action, sw_equation_edit.Simplify,
+                             sw_plan_tools.Benchmark, sw_plan_tools.Rollback)):
+            if len(params.steps) != 1:
+                raise ValueError("Submit cleanup, rollback or benchmark as a separate plan")
+            if isinstance(step, (sw_plan_tools.Benchmark, sw_plan_tools.Rollback)):
+                rows.append(sw_plan_tools.prepare(model, step))
+            else:
+                rows.append(sw_equation_edit.prepare(model, step, checks.mass_accuracy))
+            continue
         if step.op == "update_dimension":
             if step.name in dims:
                 raise ValueError("Duplicate dimension update")
@@ -309,8 +342,13 @@ def _run_bound(params, extrude, pattern, fix, sw, model, identity):
     from scripts.sw_batch_assembly import place, check_placement
     target = params.target
 
-    def guard(stamp=False):
-        check_active(sw, model)
+    def guard(stamp=False, *, exiting_sketch=False):
+        if exiting_sketch:
+            from scripts.sw_camera import _same_document
+            if read(model, "GetType") != 1 or not _same_document(read(sw, "ActiveDoc"), model):
+                raise RuntimeError("Active part changed during sketch timing")
+        else:
+            check_active(sw, model)
         pid, path = read(sw, "GetProcessID"), read(model, "GetPathName")
         identity.verify(pid, path)
         if has_bound_document():
@@ -332,7 +370,7 @@ def _run_bound(params, extrude, pattern, fix, sw, model, identity):
     if not writing:
         evidence = verify(model, params.checks, geometry_scope=params.geometry_scope, sw=sw)
         guard(True)
-        return dict(status="pass" if evidence["passed"] else "failed", verification=evidence)
+        return dict(status="pass" if evidence["passed"] else evidence["status"], verification=evidence)
     steps = params.steps
     digest = canonical_digest(type(params).__name__, {
         "plan": params.model_dump(mode="json", exclude={"dry_run", "plan_digest"}),
@@ -351,16 +389,31 @@ def _run_bound(params, extrude, pattern, fix, sw, model, identity):
                     pending=["solver", "rebuild", "final_geometry"])
     if digest != params.plan_digest:
         raise ValueError("Plan or preflight evidence changed, repeat dry run")
+    from scripts.sw_inspection import inspect_model
+    baseline = _issues(inspect_model(model, visit=lambda *_: checkpoint()))
+    guard(True)
     aliases, done, requested, created = {}, [], [], {}
     clean_selection = any(s.op != "update_dimension" for s in steps)
-    outcome = dict(plan_digest=digest, steps=done, save_requested=False, retryable=False)
+    outcome = dict(plan_digest=digest, steps=done, save_requested=False, retryable=False,
+                   execution=dict(status="pending", model_changed=False), rebuild=dict(status="not_run"))
     stage = "execution"
     pending = None
 
-    def rebuild():
+    def rebuild(force=False):
         guard()
-        if not read(model, "EditRebuild3"):
+        outcome["rebuild"]["status"] = "failed"
+        if not (read(model, "ForceRebuild3", False) if force else read(model, "EditRebuild3")):
             raise RuntimeError("Rebuild failed")
+        guard()
+        extension = read(model, "Extension", default=None)
+        if not force and extension is not None and read(extension, "NeedsRebuild2", default=None) == 1:
+            # SW2024 sometimes accepts EditRebuild3 but leaves the rebuild flag set.
+            guard()
+            if not read(model, "ForceRebuild3", False):
+                raise RuntimeError("Rebuild still pending and ForceRebuild3 failed")
+            force = True
+        outcome["rebuild"]["method"] = "ForceRebuild3" if force else "EditRebuild3"
+        outcome["rebuild"]["status"] = "success"
         guard()
 
     try:
@@ -371,7 +424,13 @@ def _run_bound(params, extrude, pattern, fix, sw, model, identity):
             started = monotonic()
             row = dict(index=i, op=step.op, status="started")
             done.append(row)
-            if step.op == "update_dimension":
+            if isinstance(step, (sw_equation_edit.Action, sw_equation_edit.Simplify)):
+                row["result"] = {}
+                sw_equation_edit.apply(model, prepared[i], guard, row["result"])
+            elif isinstance(step, (sw_plan_tools.Benchmark, sw_plan_tools.Rollback)):
+                row["result"] = {}
+                sw_plan_tools.apply(model, step, guard, row["result"])
+            elif step.op == "update_dimension":
                 data = update_dimension_mm(model, step.name, step.value_mm, rebuild=False, save=False)
                 row["result"] = data
                 if not data["success"]:
@@ -402,15 +461,24 @@ def _run_bound(params, extrude, pattern, fix, sw, model, identity):
                 if step.op == "sketch_and_extrude" and step.fully_define and not data["fully_defined"]:
                     raise RuntimeError("Sketch did not fully define")
             if i+1 == len(steps) or step.op != "update_dimension" or steps[i+1].op != "update_dimension":
-                rebuild()
+                stage = "rebuild"
+                row["write_completed"] = True
+                rebuild(force=isinstance(step, (sw_equations.EquationStep, sw_equation_edit.Action, sw_equation_edit.Simplify)))
+                stage = "execution"
             row.update(status="applied", elapsed_ms=round((monotonic()-started)*1000))
             pending = None
+        outcome["execution"].update(status="success", model_changed=(
+            read(model, "GetUpdateStamp") != target.update_stamp if isinstance(steps[0], sw_plan_tools.Benchmark) else True))
         stage = "verification"
         stamp = read(model, "GetUpdateStamp")
         for step, row in zip(steps, done):
             checkpoint()
             data = row.get("result", {})
-            if step.op == "set_equations":
+            if isinstance(step, (sw_equation_edit.Action, sw_equation_edit.Simplify)):
+                sw_equation_edit.verify(model, data)
+            elif isinstance(step, (sw_plan_tools.Benchmark, sw_plan_tools.Rollback)):
+                sw_plan_tools.verify(model, step, data)
+            elif step.op == "set_equations":
                 sw_equations.verify(model, data)
             elif step.op == "sketch_relations":
                 sw_profile.verify_sketch(model, step.sketch_name, data)
@@ -431,18 +499,31 @@ def _run_bound(params, extrude, pattern, fix, sw, model, identity):
         for spec in checks.interfaces:
             spec.instance = aliases.get(spec.instance, spec.instance)
             spec.board_instance = aliases.get(spec.board_instance, spec.board_instance)
-        evidence = verify(model, checks, requested, params.geometry_scope, sw=sw)
+        evidence = verify(model, checks, requested, params.geometry_scope, sw=sw, baseline=baseline)
         if steps[0].op == "place_components":
             evidence["placement_passed"] = placement_ok
             evidence["passed"] &= placement_ok
+            if not placement_ok:
+                evidence["status"] = "failed"
         guard()
         if read(model, "GetUpdateStamp") != stamp:
             raise RuntimeError("Model changed during verification")
-        outcome.update(status="ok" if evidence["passed"] else "failed",
+        status = {"passed": "ok", "incomplete": "applied_with_warnings", "failed": "failed"}[evidence["status"]]
+        outcome.update(status=status, changes_possible=True,
                        verification=evidence, update_stamp=stamp, aliases=aliases)
+        if status != "ok":
+            outcome.update(stage="verification", recovery="Steps applied. Do not replay. Inspect the current model.")
     except Exception as exc:
         if isinstance(exc, OperationStopped):
             outcome["error_code"] = exc.code
+        if stage == "rebuild":
+            outcome["execution"].update(status="success" if len(done) == len(steps) else "partial",
+                                        model_changed=None if pending is not None or isinstance(
+                                            steps[0], sw_plan_tools.Benchmark) else True)
+        elif stage == "execution":
+            outcome["execution"].update(status="failed", model_changed=True if len(done) > 1 else None if done else False)
+        else:
+            outcome["verification"] = dict(status="error", passed=False, errors=[str(exc)])
         if done and done[-1]["status"] == "started":
             done[-1]["status"] = "uncertain"
             if pending is not None:
@@ -451,7 +532,7 @@ def _run_bound(params, extrude, pattern, fix, sw, model, identity):
                 if cleanup["status"] in {"cleaned", "already_absent"}:
                     done[-1]["status"] = "cleaned"
         outcome.update(status="error", stage=stage, message=str(exc), changes_possible=bool(done),
-                       skipped=list(range(len(done), len(steps))), recovery="Inspect the actual document before retrying")
+                       skipped=list(range(len(done), len(steps))), recovery="Inspect the current model. Do not replay applied or uncertain steps.")
     finally:
         try:
             guard()

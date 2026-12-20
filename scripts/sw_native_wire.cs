@@ -51,15 +51,60 @@ public static class NativeWireTools {
     throw new Exception("Worker process identity mismatch");
    return app;
   }
+  var existing=Passive(pid);
+  if(existing==null)throw new Exception("Requested process unavailable");
+  return existing;
+ }
+ static ISldWorks Passive(int pid){
   System.Runtime.InteropServices.ComTypes.IRunningObjectTable table;System.Runtime.InteropServices.ComTypes.IBindCtx context;
   Marshal.ThrowExceptionForHR(GetRunningObjectTable(0,out table));
   CreateBindCtx(0,out context);
   System.Runtime.InteropServices.ComTypes.IEnumMoniker en;table.EnumRunning(out en);var ms=new System.Runtime.InteropServices.ComTypes.IMoniker[1];
-  while(en.Next(1,ms,IntPtr.Zero)==0){string name;ms[0].GetDisplayName(context,null,out name);if(name!="SolidWorks_PID_"+pid&&name!="!SolidWorks_PID_"+pid)continue;object obj;table.GetObject(ms[0],out obj);var sw=(ISldWorks)obj;if(sw.GetProcessID()!=pid)throw new Exception("PID mismatch");return sw;}
+  while(en.Next(1,ms,IntPtr.Zero)==0){
+   string name;
+   try{ms[0].GetDisplayName(context,null,out name);}
+   catch(COMException){continue;} // An unrelated registration may already be stale.
+   if(name!="SolidWorks_PID_"+pid&&name!="!SolidWorks_PID_"+pid)continue;
+   object obj;table.GetObject(ms[0],out obj);
+   var sw=(ISldWorks)obj;
+   if(sw.GetProcessID()!=pid)throw new Exception("PID mismatch");
+   return sw;
+  }
   // @brief 部分 2026 实例仅注册标准活动对象；只有 PID 与宿主完全一致才允许使用。
   try{var active=(ISldWorks)Marshal.GetActiveObject("SldWorks.Application");if(active.GetProcessID()==pid)return active;}
   catch(COMException){}
-  throw new Exception("Requested process unavailable");
+  return null;
+ }
+ // For external .NET clients. The MCP worker continues to use the marshalled
+ // IDispatch above. Never attempt activation on a missing or ambiguous target.
+ public static ISldWorks AttachExisting(int processId,string createdFiletime,int year,bool allowActivation=false){
+  if(processId<=0||year<2010||year>2035||String.IsNullOrEmpty(createdFiletime))
+   throw new ArgumentException("Supply process_id, created_filetime and year from solidworks_connect");
+  using(var process=System.Diagnostics.Process.GetProcessById(processId)){
+   if(!String.Equals(process.ProcessName,"SLDWORKS",StringComparison.OrdinalIgnoreCase)
+      ||process.StartTime.ToUniversalTime().ToFileTimeUtc().ToString()!=createdFiletime)
+    throw new Exception("Target process replaced");
+   var app=Passive(processId);
+   if(app==null && allowActivation){
+    var hosts=System.Diagnostics.Process.GetProcessesByName("SLDWORKS");
+    try{
+     if(hosts.Length!=1||hosts[0].Id!=processId||process.HasExited
+        ||process.MainModule.FileVersionInfo.FileMajorPart!=year-1992)
+      throw new Exception("Activation requires a single matching SOLIDWORKS host");
+    }finally{foreach(var host in hosts)host.Dispose();}
+    var type=Type.GetTypeFromProgID("SldWorks.Application."+(year-1992),true);
+    app=(ISldWorks)Activator.CreateInstance(type);
+    var after=System.Diagnostics.Process.GetProcessesByName("SLDWORKS");
+    try{
+     if(after.Length!=1||after[0].Id!=processId)
+      throw new Exception("SOLIDWORKS process list changed during activation");
+    }finally{foreach(var host in after)host.Dispose();}
+   }
+   if(app==null)throw new Exception("No passive binding. Use the bound MCP session or explicitly allow activation.");
+   if(app.GetProcessID()!=processId||Int32.Parse(app.RevisionNumber().Split('.')[0])+1992!=year||process.HasExited)
+    throw new Exception("SOLIDWORKS host identity mismatch");
+   return app;
+  }
  }
  static IModelDoc2 Guard(ISldWorks sw,string path){var d=(IModelDoc2)sw.ActiveDoc;if(d==null||string.IsNullOrEmpty(d.GetPathName())||!Same(d.GetPathName(),path))throw new Exception("Active document target mismatch");return d;}
  static IBody2[] Bodies(IModelDoc2 d){return ((object[])((IPartDoc)d).GetBodies2(-1,false)??new object[0]).Cast<IBody2>().ToArray();}

@@ -57,7 +57,36 @@ SW_MATERIAL_DENSITY_PREF = 7
 _DEFAULT_DENSITY_KG_M3 = 1000.0
 
 
-def collect_mass_properties(model, density_kg_m3=None):
+def _maximum_mass(model, result, accuracy):
+    """IModelDocExtension.GetMassProperties2, maximum accuracy, whole model, SI."""
+    from .sw_connect import pythoncom, VARIANT
+    level = 3 if accuracy == "native_3" else 2
+    status = VARIANT(pythoncom.VT_BYREF | pythoncom.VT_I4, -1)
+    ext = get_com_member(model, "Extension")
+    if hasattr(ext, "_FlagAsMethod"):
+        ext._FlagAsMethod("GetMassProperties2")
+    try:
+        data = ext.GetMassProperties2(level, status, False)
+    except TypeError:
+        data = ext.GetMassProperties2(level, 0, False)
+    code = status.value
+    if isinstance(data, (tuple, list)) and len(data) == 2:
+        data, code = data
+    if code != 0 or not data or len(data) not in (12, 13) or not all(math.isfinite(n) for n in data):
+        raise ValueError(f"GetMassProperties2 failed or returned invalid results (status={code})")
+    if level == 3 and (len(data) != 13 or data[12] != level):
+        raise ValueError("Host did not confirm native level 3. Request maximum explicitly for level 2.")
+    x,y,z,volume,area,mass,xx,yy,zz,xy,zx,yz = data[:12]
+    density = mass / volume if volume else None
+    result.update(status="calculated", accuracy=accuracy, native_accuracy=level, mass_g=mass*1e3,
+                  volume_mm3=volume*1e9, surface_area_mm2=area*1e6,
+                  center_of_mass_mm=[n*1e3 for n in (x,y,z)], density_kg_m3=density,
+                  implied_density_kg_m3=density, moment_of_inertia_kg_mm2=[
+                      [n*1e6 for n in row] for row in ((xx,xy,zx),(xy,yy,yz),(zx,yz,zz))])
+    return result
+
+
+def collect_mass_properties(model, density_kg_m3=None, *, accuracy="default"):
     """
     读取零件或装配体的质量属性。
 
@@ -105,6 +134,11 @@ def collect_mass_properties(model, density_kg_m3=None):
             "质量结果不可直接用于工程判断，请分配材料或显式传入 density_kg_m3。"
         ]
 
+    if accuracy in ("maximum", "native_3") and density_kg_m3 is None:
+        return _maximum_mass(model, result, accuracy)
+    if accuracy != "default":
+        raise ValueError("Use default accuracy for a density override")
+    result["accuracy"] = accuracy
     try:
         extension = get_com_member(model, "Extension")
         mass_property = get_com_member(extension, "CreateMassProperty")

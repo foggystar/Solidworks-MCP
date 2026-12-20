@@ -25,7 +25,7 @@ def configuration(model):
 
 
 def _global_states():
-    return {"enabled": [], "disabled": [], "conflicting": [], "unknown": []}
+    return {"enabled": [], "disabled": [], "conflicting": [], "unknown": [], "suppressed": []}
 
 
 def _parameters(model):
@@ -42,8 +42,10 @@ def _parameters(model):
         if not sep:
             raise ValueError("无法解析方程式")
         flag = optional(manager, "Disabled", i)
+        suppressed = optional(manager, "Suppression", i)
         equations.append(dict(expression=equation, name=lhs.strip().strip('"'),
                               disabled=None if flag is None else bool(flag),
+                              suppressed=None if suppressed is None else bool(suppressed),
                               is_global=bool(read(manager, "GlobalVariable", i))))
 
     count = optional(manager, "GetDisabledEquationCount")
@@ -56,12 +58,30 @@ def _parameters(model):
                              disabled_count=count, flagged=flagged, unknown=unknown, lengths_verified=False,
                              message="方程启用状态待确认，未推断未使用的变量。"))
 
+    # 2024 SP3.1 echoes bool(index) even via typed Interop. A nonzero
+    # disabled count can refer to rows omitted from the enumerated table.
+    echo = bool(flagged) and not unknown and all(
+        row["disabled"] == bool(i) and row["suppressed"] is not None
+        for i, row in enumerate(equations) if not row.get("comment"))
+    corrected = echo and count == 0
+    if echo and count != 0:
+        conflict = True
+        if not warnings:
+            warnings.append(dict(code="SW_EQUATION_FLAGS_CONFLICT", disabled_count=count,
+                                 flagged=flagged, unknown=unknown, lengths_verified=False))
+    if corrected:
+        warnings[0].update(code="SW_DISABLED_INDEX_ECHO", source="disabled_count_and_suppression",
+                           message="逐行禁用标记与索引一致，禁用总数为零。另核对当前配置的压缩状态。")
     variables, drives = {}, {}
+    spellings = {}
     for row in equations:
         if row.get("comment"):
             continue
         disabled = row["disabled"]
-        if disabled is None:
+        if corrected:
+            row.update(raw_disabled=disabled, disabled=False)
+            state = "enabled"
+        elif disabled is None:
             state = "unknown"
         elif conflict and (count != 0 or disabled):
             # With zero disabled rows, a false flag agrees with both reports.
@@ -69,17 +89,21 @@ def _parameters(model):
             state = "conflicting"
         else:
             state = "disabled" if disabled else "enabled"
+        if row["suppressed"] and state == "enabled":
+            state = "suppressed"
         row["state"] = state
         name = row["name"]
         if row["is_global"]:
             states[state].append(name)
         if state == "enabled":
             rhs = row["expression"].partition("=")[2]
-            (variables if row["is_global"] else drives)[name] = set(re.findall(r'"([^"]+)"', rhs))
+            spellings[name.casefold()] = name
+            (variables if row["is_global"] else drives)[name.casefold()] = {
+                ref.casefold() for ref in re.findall(r'"([^"]+)"', rhs)}
     for names in states.values():
         names.sort()
     declared = sorted(name for names in states.values() for name in names)
-    if warnings:
+    if (warnings and not corrected) or states["suppressed"] or any(r.get("suppressed") for r in equations):
         return equations, declared, states, None, warnings
     used = set()
     pending = [v for deps in drives.values() for v in deps]
@@ -88,7 +112,7 @@ def _parameters(model):
         if key not in used and key in variables:
             used.add(key)
             pending.extend(variables[key])
-    return equations, declared, states, sorted(variables.keys() - used), warnings
+    return equations, declared, states, sorted(spellings[key] for key in variables.keys() - used), warnings
 
 
 def audit_model(model, tree, health, visit=None):
@@ -118,20 +142,35 @@ def audit_model(model, tree, health, visit=None):
                 errors.append(f"sketch {name}: {str(exc)[:120]}")
             sketches.append(dict(name=name, state=status, fix_count=fixes))
     equations, variables, states, unused, equation_warnings = [], [], _global_states(), None, []
+    equation_review = dict(status="not_requested", issues=[])
     try:
         equations, variables, states, unused, equation_warnings = _parameters(model)
         if equation_warnings:
             warning = equation_warnings[0]
-            if warning["disabled_count"] == 0 and not warning["unknown"]:
-                from .sw_equations import confirm_lengths
-                confirm_lengths(model)
-                warning.update(lengths_verified=True,
-                               message="禁用标记与总数冲突，启用状态待确认。已核对表达式、方程求值与实际尺寸。")
+            if warning["disabled_count"] == 0 and not warning["unknown"] and not any(
+                    r.get("suppressed") for r in equations):
+                from .sw_equations import review as review_equations
+                rows = {}
+                for i, row in enumerate(equations):
+                    if row.get("comment"):
+                        continue
+                    key = row["name"].casefold()
+                    if key in rows:
+                        raise ValueError(f"Ambiguous equation: {row['name']}")
+                    rows[key] = dict(index=i, name=row["name"], variable=row["is_global"],
+                                     expression=row["expression"].partition("=")[2].strip())
+                equation_review = review_equations(model, rows)
+                warning["lengths_verified"] = equation_review["status"] == "passed"
+                if not warning["lengths_verified"]:
+                    unused = None
+                if warning["code"] != "SW_DISABLED_INDEX_ECHO" and warning["lengths_verified"]:
+                    equation_review["status"] = "incomplete"
             else:
-                errors.append("equations: 无法确认方程禁用状态，变量引用关系待确认")
+                equation_review["status"] = "incomplete"
     except OperationStopped:
         raise
     except Exception as exc:
+        equation_review["status"] = "incomplete"
         errors.append("equations: " + str(exc)[:180])
     rebuild = read(read(model, "Extension"), "NeedsRebuild2")
     units = {1: "CGS", 2: "MKS", 3: "IPS", 4: "custom", 5: "MMGS"}.get(
@@ -147,10 +186,10 @@ def audit_model(model, tree, health, visit=None):
                                           ("mass", 259, {1:"mg", 2:"g", 3:"kg", 4:"lb"}),
                                           ("time", 337, {1:"s", 2:"ms", 3:"min", 4:"h"}))}
     return dict(title=read(model, "GetTitle"), unit_system=units, units=actual, needs_rebuild=rebuild,
-                status="incomplete" if errors else "review" if review else "checks_passed",
+                status="incomplete" if errors or equation_review["status"] == "failed" else "review" if review else "checks_passed",
                 feature_count=len(features), feature_issues=issues, default_names=defaults,
                 sketches=sketches, equations=equations, globals=variables, global_states=states, unused_globals=unused,
-                equation_warnings=equation_warnings,
+                equation_warnings=equation_warnings, equation_review=equation_review,
                 errors=errors, delivery_verified=False, pending_checks=pending,
                 features=[dict(name=n, type=t, health=h) for (n, t), h in features.items()])
 
